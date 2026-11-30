@@ -21,8 +21,18 @@ import {
   ArrowRight
 } from 'lucide-react';
 import api from '../../services/api';
+import {
+  PAYMENT_METHODS,
+  DEFAULT_PAYMENT_METHOD,
+  saveVentaPaymentMethod,
+  getPaymentMethodMap,
+  resolveVentaPaymentMethod,
+  getPaymentMethodMeta,
+} from '../../utils/paymentMethods';
 
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
+  const currentUser = api.auth.getUser();
+  const userKey = currentUser?.id || currentUser?.email || 'default';
   const [salesList, setSalesList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -38,6 +48,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const [newClient, setNewClient] = useState('Consumidor Final');
   const [isCreditSale, setIsCreditSale] = useState(false);
   const [initialPaidAmount, setInitialPaidAmount] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState(DEFAULT_PAYMENT_METHOD);
   const [availableClients, setAvailableClients] = useState([]);
   const [availableProducts, setAvailableProducts] = useState([]);
 
@@ -108,6 +119,9 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     setIsCreditSale(false);
     setInitialPaidAmount('');
     if (!newClient) setNewClient('Consumidor Final');
+    setIsCreditSale(false);
+    setInitialPaidAmount('');
+    setPaymentMethod(DEFAULT_PAYMENT_METHOD);
     fetchAvailableProducts();
     fetchAvailableClients();
     setShowNewSaleModal(true);
@@ -290,9 +304,12 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       const inicialToSend = isCreditSale
         ? Math.min(totalSale, Math.max(0, parseFloat(initialPaidAmount) || 0))
         : totalSale;
+      const metodoPagoToSend = (isCreditSale && inicialToSend <= 0)
+        ? 'Fiado / Crédito'
+        : paymentMethod;
 
       // 1. Guardar la venta en el backend central (inserta en Ventas, VentaDetalles y descuenta en Productos)
-      await api.ventas.create({
+      const createdSale = await api.ventas.create({
         cliente: cleanClientName,
         cliente_uuid: clientUuidToSend,
         total: totalSale,
@@ -300,6 +317,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         total_bs: totalBsSale,
         tasa_bcv: bcvRate,
         inicial: inicialToSend,
+        metodo_pago: metodoPagoToSend,
         detalles: finalItems.map(item => ({
           producto_uuid: item.producto_uuid || null,
           producto_id: item.producto_id || null,
@@ -309,6 +327,13 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
           total: item.total
         }))
       });
+
+      // Respaldo local de método de pago por ID/UUID para reflejarlo de inmediato en Reportes y Ventas
+      saveVentaPaymentMethod(
+        { id: createdSale?.id, uuid: createdSale?.uuid },
+        metodoPagoToSend,
+        userKey
+      );
 
       // 2. Descontar inventario de forma complementaria directa para asegurar el resultado inmediato
       for (const item of finalItems) {
@@ -337,6 +362,9 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
       setShowNewSaleModal(false);
       setNewClient('Consumidor Final');
+      setIsCreditSale(false);
+      setInitialPaidAmount('');
+      setPaymentMethod(DEFAULT_PAYMENT_METHOD);
       setSaleItems([]);
       setSelectedProductUuid('');
       setSelectedProductCustom('');
@@ -462,6 +490,9 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   const total = Number(s.total ?? s.Total ?? s.total_usd ?? s.monto ?? 0);
                   const totalBsVal = Number(s.total_bs ?? s.TotalBs ?? (total * bcvRate)) || (total * bcvRate);
                   const totalBsFormatted = totalBsVal.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                  const methodMap = getPaymentMethodMap(userKey);
+                  const resolvedMethod = resolveVentaPaymentMethod(s, methodMap);
+                  const methodMeta = getPaymentMethodMeta(resolvedMethod);
                   
                   const resumen = s.productos_resumen || (Array.isArray(s.detalles) && s.detalles.length > 0 ? s.detalles.map(d => `${d.cantidad}x ${d.producto}`).join(', ') : (s.concepto || 'Venta Mostrador'));
                   const cantTotal = s.total_cantidad || (Array.isArray(s.detalles) && s.detalles.length > 0 ? s.detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 1), 0) : 1);
@@ -475,7 +506,12 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                         {s.fecha || 'Reciente'}
                       </td>
                       <td className="py-3.5 px-4 font-bold text-slate-900 whitespace-nowrap">
-                        {s.cliente || 'Consumidor Final'}
+                        <div>{s.cliente || 'Consumidor Final'}</div>
+                        {resolvedMethod && (
+                          <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${methodMeta ? methodMeta.badge : 'bg-slate-100 text-slate-700 border-slate-200'}`}>
+                            {methodMeta ? methodMeta.shortLabel : resolvedMethod}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 min-w-[200px]">
                         <div className="flex flex-col gap-0.5">
@@ -904,6 +940,43 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                       />
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Selector de Método de Pago Real (para Arqueo de Caja) */}
+              {(!isCreditSale || (parseFloat(initialPaidAmount) || 0) > 0) ? (
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700">
+                      {isCreditSale ? 'Método de Pago de la Inicial:' : 'Método de Pago:'}
+                    </span>
+                    <span className="text-[10px] font-semibold text-blue-700">
+                      {paymentMethod}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {PAYMENT_METHODS.map((m) => {
+                      const active = paymentMethod === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setPaymentMethod(m.id)}
+                          className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer text-left truncate ${
+                            active
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/40'
+                          }`}
+                        >
+                          {m.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="px-3 py-2 bg-amber-50/80 border border-amber-200 rounded-2xl text-[11px] text-amber-900 font-semibold">
+                  Esta venta se registrará 100% como Fiado / Crédito (por cobrar).
                 </div>
               )}
 

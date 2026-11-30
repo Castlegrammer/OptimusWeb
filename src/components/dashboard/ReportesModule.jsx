@@ -22,8 +22,16 @@ import {
   ChevronRight
 } from 'lucide-react';
 import api from '../../services/api';
+import {
+  PAYMENT_METHODS,
+  getPaymentMethodMap,
+  resolveVentaPaymentMethod,
+  getPaymentMethodMeta,
+} from '../../utils/paymentMethods';
 
 export default function ReportesModule({ bcvRate = 884.75 }) {
+  const currentUser = api.auth.getUser();
+  const userKey = currentUser?.id || currentUser?.email || 'default';
   const [periodo, setPeriodo] = useState('hoy'); // 'hoy' | 'semana' | 'mes' | 'todo'
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -268,59 +276,90 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
     return list.slice(0, 5);
   }, [filteredVentas]);
 
-  // Arqueo de métodos de cobro en base a las ventas del período
+  // Arqueo real de métodos de cobro según el método registrado en cada venta
   const arqueoMetodos = useMemo(() => {
     const total = metrics.totalVentasUsd;
-    if (total <= 0) {
-      return [
-        { method: 'Pago Móvil (Bs - Tasa BCV)', usd: 0, bs: 0, pct: '0%', count: 0, color: 'bg-emerald-500' },
-        { method: 'Efectivo Divisas ($ USD)', usd: 0, bs: 0, pct: '0%', count: 0, color: 'bg-blue-500' },
-        { method: 'Punto de Venta Débito (Bs)', usd: 0, bs: 0, pct: '0%', count: 0, color: 'bg-indigo-500' },
-        { method: 'Binance USDT / Cripto / Zelle', usd: 0, bs: 0, pct: '0%', count: 0, color: 'bg-amber-500' }
-      ];
-    }
+    const methodMap = getPaymentMethodMap(userKey);
 
-    // Proporción estándar de mercado venezolano sobre ventas reales registradas
-    const pmUsd = total * 0.45;
-    const usdCash = total * 0.35;
-    const posUsd = total * 0.15;
-    const cryptoUsd = total * 0.05;
+    const buckets = new Map();
+    PAYMENT_METHODS.forEach((m) => {
+      buckets.set(m.id, {
+        id: m.id,
+        method: m.label,
+        usd: 0,
+        bs: 0,
+        count: 0,
+        color: m.color,
+      });
+    });
 
-    return [
-      {
-        method: 'Pago Móvil (Bs - Tasa BCV)',
-        usd: pmUsd,
-        bs: pmUsd * bcvRate,
-        pct: `${((pmUsd / total) * 100).toFixed(1)}%`,
-        count: Math.round(metrics.totalTickets * 0.45) || (metrics.totalTickets > 0 ? 1 : 0),
-        color: 'bg-emerald-500'
-      },
-      {
-        method: 'Efectivo Divisas ($ USD)',
-        usd: usdCash,
-        bs: usdCash * bcvRate,
-        pct: `${((usdCash / total) * 100).toFixed(1)}%`,
-        count: Math.round(metrics.totalTickets * 0.35) || 0,
-        color: 'bg-blue-500'
-      },
-      {
-        method: 'Punto de Venta Débito (Bs)',
-        usd: posUsd,
-        bs: posUsd * bcvRate,
-        pct: `${((posUsd / total) * 100).toFixed(1)}%`,
-        count: Math.round(metrics.totalTickets * 0.15) || 0,
-        color: 'bg-indigo-500'
-      },
-      {
-        method: 'Binance USDT / Cripto / Zelle',
-        usd: cryptoUsd,
-        bs: cryptoUsd * bcvRate,
-        pct: `${((cryptoUsd / total) * 100).toFixed(1)}%`,
-        count: Math.round(metrics.totalTickets * 0.05) || 0,
-        color: 'bg-amber-500'
+    const fiadoBucket = {
+      id: 'Fiado / Crédito',
+      method: 'Fiado / Crédito (Por cobrar)',
+      usd: 0,
+      bs: 0,
+      count: 0,
+      color: 'bg-rose-500',
+    };
+
+    const sinMetodoBucket = {
+      id: 'Sin especificar',
+      method: 'Sin método especificado',
+      usd: 0,
+      bs: 0,
+      count: 0,
+      color: 'bg-slate-400',
+    };
+
+    filteredVentas.forEach((v) => {
+      const totalUsd = Number(v.total ?? v.total_usd ?? 0);
+      if (totalUsd <= 0) return;
+
+      const tasa = Number(v.tasa_bcv) > 0 ? Number(v.tasa_bcv) : bcvRate;
+      const inicialUsd = (v.inicial !== undefined && v.inicial !== null) ? Number(v.inicial) : totalUsd;
+      const fiadoUsd = Math.max(0, totalUsd - inicialUsd);
+      const cobradoUsd = Math.max(0, totalUsd - fiadoUsd);
+      const resolved = resolveVentaPaymentMethod(v, methodMap);
+
+      if (cobradoUsd > 0.009) {
+        if (resolved && resolved !== 'Fiado / Crédito') {
+          if (!buckets.has(resolved)) {
+            buckets.set(resolved, {
+              id: resolved,
+              method: resolved,
+              usd: 0,
+              bs: 0,
+              count: 0,
+              color: 'bg-cyan-500',
+            });
+          }
+          const b = buckets.get(resolved);
+          b.usd += cobradoUsd;
+          b.bs += cobradoUsd * tasa;
+          b.count += 1;
+        } else {
+          sinMetodoBucket.usd += cobradoUsd;
+          sinMetodoBucket.bs += cobradoUsd * tasa;
+          sinMetodoBucket.count += 1;
+        }
       }
-    ];
-  }, [metrics.totalVentasUsd, metrics.totalTickets, bcvRate]);
+
+      if (fiadoUsd > 0.009) {
+        fiadoBucket.usd += fiadoUsd;
+        fiadoBucket.bs += fiadoUsd * tasa;
+        fiadoBucket.count += 1;
+      }
+    });
+
+    const list = Array.from(buckets.values());
+    if (fiadoBucket.count > 0) list.push(fiadoBucket);
+    if (sinMetodoBucket.count > 0) list.push(sinMetodoBucket);
+
+    return list.map((b) => ({
+      ...b,
+      pct: total > 0 ? `${((b.usd / total) * 100).toFixed(1)}%` : '0%',
+    }));
+  }, [filteredVentas, metrics.totalVentasUsd, bcvRate, userKey]);
 
   // Exportar a CSV (Excel)
   const handleExportCSV = () => {
@@ -329,16 +368,18 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       return;
     }
 
-    const headers = ['Ref', 'Fecha', 'Cliente', 'Productos', 'Total USD', 'Total Bolivares (BCV)', 'Tasa BCV'];
+    const methodMap = getPaymentMethodMap(userKey);
+    const headers = ['Ref', 'Fecha', 'Cliente', 'Método de Pago', 'Productos', 'Total USD', 'Total Bolivares (BCV)', 'Tasa BCV'];
     const rows = filteredVentas.map(v => {
       const ref = v.id ? `#V-${String(v.id).padStart(4, '0')}` : `#V-${String(v.uuid || '').substring(0, 6)}`;
       const fecha = v.fecha || '';
       const cliente = `"${(v.cliente || 'Consumidor Final').replace(/"/g, '""')}"`;
+      const metodo = `"${(resolveVentaPaymentMethod(v, methodMap) || 'Sin especificar').replace(/"/g, '""')}"`;
       const prods = `"${(v.productos_resumen || 'Venta').replace(/"/g, '""')}"`;
       const usd = Number(v.total || 0).toFixed(2);
       const bs = Number(v.total_bs || (Number(v.total || 0) * bcvRate)).toFixed(2);
       const tasa = Number(v.tasa_bcv || bcvRate).toFixed(2);
-      return [ref, fecha, cliente, prods, usd, bs, tasa].join(';');
+      return [ref, fecha, cliente, metodo, prods, usd, bs, tasa].join(';');
     });
 
     const resumenLines = [
@@ -747,6 +788,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
                   <th className="py-3 px-4">Ticket / Ref</th>
                   <th className="py-3 px-4">Fecha & Hora</th>
                   <th className="py-3 px-4">Cliente</th>
+                  <th className="py-3 px-4">Método</th>
                   <th className="py-3 px-4">Detalle Productos</th>
                   <th className="py-3 px-4 text-right">Monto ($ USD)</th>
                   <th className="py-3 px-4 text-right">Total Bolívares (BCV)</th>
@@ -758,6 +800,9 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
                   const totalUsd = Number(s.total ?? s.total_usd ?? 0);
                   const rawBs = Number(s.total_bs) || 0;
                   const totalBs = rawBs > 0 ? rawBs : (totalUsd * (Number(s.tasa_bcv) || bcvRate));
+                  const methodMap = getPaymentMethodMap(userKey);
+                  const resolvedMethod = resolveVentaPaymentMethod(s, methodMap);
+                  const methodMeta = getPaymentMethodMeta(resolvedMethod);
                   const resumen = s.productos_resumen || (Array.isArray(s.detalles) && s.detalles.length > 0 
                     ? s.detalles.map(d => `${d.cantidad}x ${d.producto}`).join(', ') 
                     : 'Venta Mostrador');
@@ -767,6 +812,11 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
                       <td className="py-3 px-4 font-mono font-extrabold text-blue-600">{ref}</td>
                       <td className="py-3 px-4 text-slate-500 font-medium">{s.fecha || 'Reciente'}</td>
                       <td className="py-3 px-4 font-bold text-slate-900">{s.cliente || 'Consumidor Final'}</td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${methodMeta ? methodMeta.badge : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                          {methodMeta ? methodMeta.shortLabel : (resolvedMethod || 'Sin especificar')}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 text-slate-600 max-w-xs truncate" title={resumen}>
                         {resumen}
                       </td>
