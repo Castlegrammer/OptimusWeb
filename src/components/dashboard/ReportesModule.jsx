@@ -179,11 +179,30 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       }
     });
 
-    // 2. Total Compras / Egresos
+    // 2. Total Compras / Egresos (incluyendo costo de productos creados en el período como gasto)
     let totalComprasUsd = 0;
     filteredCompras.forEach(c => {
       totalComprasUsd += Number(c.total ?? c.monto ?? 0);
     });
+
+    let gastoProductosUsd = 0;
+    let totalProductosGastoCount = 0;
+    productos.forEach(p => {
+      const unitCost = Number(p.costo ?? p.Costo ?? 0);
+      if (unitCost <= 0) return;
+      const d = parseItemDate(p.created_at || p.updated_at);
+      const inPeriod =
+        periodo === 'todo' ||
+        (periodo === 'hoy' && isToday(d)) ||
+        (periodo === 'semana' && isWithinLastDays(d, 7)) ||
+        (periodo === 'mes' && isThisMonth(d));
+      if (!inPeriod) return;
+      const qty = Number(p.cantidad ?? p.Cantidad ?? 0);
+      gastoProductosUsd += qty > 0 ? (unitCost * qty) : unitCost;
+      totalProductosGastoCount += 1;
+    });
+
+    totalComprasUsd += gastoProductosUsd;
     const totalComprasBs = totalComprasUsd * bcvRate;
 
     // Si el costo de mercancía vendida dio 0 porque los productos no tenían costo cargado,
@@ -212,11 +231,11 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       margenPorcentaje,
       totalComprasUsd,
       totalComprasBs,
-      totalComprasTickets: filteredCompras.length,
+      totalComprasTickets: filteredCompras.length + totalProductosGastoCount,
       flujoCajaUsd,
       flujoCajaBs
     };
-  }, [filteredVentas, filteredCompras, productosMap, bcvRate]);
+  }, [filteredVentas, filteredCompras, productos, periodo, productosMap, bcvRate]);
 
   // Ranking dinámico de Productos Más Vendidos
   const topProductos = useMemo(() => {

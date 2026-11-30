@@ -153,6 +153,8 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       setNewPrice('');
       setNewStock('');
       showNotification(`Producto "${prodName}" registrado exitosamente.`);
+      window.dispatchEvent(new Event('optimus:inventory_updated'));
+      window.dispatchEvent(new Event('optimus:data_updated'));
       await fetchProducts();
     } catch (err) {
       setModalError(err.message || 'No se pudo guardar el producto en la base de datos.');

@@ -58,17 +58,19 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const fetchKardexData = async () => {
     setKardexLoading(true);
     try {
-      const [ventasRes, comprasRes, abonosRes, pagosRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, abonosRes, pagosRes, productosRes] = await Promise.allSettled([
         api.ventas.getAll(1, 300),
         api.compras.getAll(),
         api.abonosClientes.getAll(),
-        api.pagosProveedores.getAll()
+        api.pagosProveedores.getAll(),
+        api.productos.getAll()
       ]);
 
       const sales = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
       const purchases = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
       const abonos = (abonosRes.status === 'fulfilled' && Array.isArray(abonosRes.value)) ? abonosRes.value : [];
       const pagos = (pagosRes.status === 'fulfilled' && Array.isArray(pagosRes.value)) ? pagosRes.value : [];
+      const prods = (productosRes.status === 'fulfilled' && Array.isArray(productosRes.value)) ? productosRes.value : [];
 
       const movements = [];
 
@@ -158,6 +160,32 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         }
       }
 
+      // Mapear altas de productos (Entrada de mercancía + Costo como Gasto de Inventario)
+      for (const prod of prods) {
+        const unitCost = Number(prod.costo ?? prod.Costo ?? 0);
+        const qty = Number(prod.cantidad ?? prod.Cantidad ?? 0);
+        const gastoUsd = qty > 0 ? (unitCost * qty) : unitCost;
+        const fechaProd = prod.created_at || prod.updated_at || 'Reciente';
+        const parsedTs = new Date(fechaProd).getTime();
+        movements.push({
+          id: `prod-${prod.uuid || prod.id}`,
+          tipo: 'PRODUCTO',
+          subtipo: qty > 0
+            ? `Alta de Producto · ${qty} und × $${unitCost.toFixed(2)}`
+            : `Alta de Producto · Costo unitario $${unitCost.toFixed(2)}`,
+          fecha: fechaProd,
+          timestamp: Number.isNaN(parsedTs) ? Date.now() : parsedTs,
+          comprobante: prod.id ? `#P-${String(prod.id).padStart(4, '0')}` : `#P-${String(prod.uuid || '').substring(0, 6)}`,
+          tercero: `${prod.nombre || 'Producto'}${prod.proveedor ? ` (${prod.proveedor})` : ''}`,
+          rolTercero: `Cat: ${prod.categoria || 'General'}`,
+          montoUsd: gastoUsd,
+          montoBs: gastoUsd * bcvRate,
+          signo: '-',
+          badgeColor: 'bg-purple-100 text-purple-800 border-purple-300',
+          impacto: qty > 0 ? `+${qty} und (Gasto Inv.)` : 'Alta de Producto'
+        });
+      }
+
       // Ordenar por fecha cronológica descendente (más recientes primero)
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
@@ -214,21 +242,22 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   // Filtrado de Kardex
   const filteredKardex = kardexMovements.filter(m => {
     if (kardexFilter === 'ventas' && m.tipo !== 'VENTA' && m.tipo !== 'ABONO') return false;
-    if (kardexFilter === 'compras' && m.tipo !== 'COMPRA' && m.tipo !== 'PAGO PROV') return false;
+    if (kardexFilter === 'compras' && m.tipo !== 'COMPRA' && m.tipo !== 'PAGO PROV' && m.tipo !== 'PRODUCTO') return false;
     if (kardexSearch) {
       const term = kardexSearch.toLowerCase();
       return (
         m.tercero.toLowerCase().includes(term) ||
         m.comprobante.toLowerCase().includes(term) ||
-        m.fecha.toLowerCase().includes(term)
+        m.fecha.toLowerCase().includes(term) ||
+        (m.subtipo || '').toLowerCase().includes(term)
       );
     }
     return true;
   });
 
-  // Métricas del Kardex
+  // Métricas del Kardex (incluyendo costo de productos creados como gasto/egreso)
   const totalVentasUsd = kardexMovements.filter(m => m.tipo === 'VENTA').reduce((a, b) => a + b.montoUsd, 0);
-  const totalComprasUsd = kardexMovements.filter(m => m.tipo === 'COMPRA').reduce((a, b) => a + b.montoUsd, 0);
+  const totalComprasUsd = kardexMovements.filter(m => m.tipo === 'COMPRA' || m.tipo === 'PRODUCTO').reduce((a, b) => a + b.montoUsd, 0);
   const balanceNetoUsd = totalVentasUsd - totalComprasUsd;
 
   return (
@@ -473,7 +502,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             <div className="p-4 bg-gradient-to-br from-rose-50 via-white to-white rounded-3xl border border-rose-200 shadow-xs">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-rose-800">
-                  Total Compras (Mercancía)
+                  Total Compras / Gastos
                 </span>
                 <div className="w-8 h-8 rounded-xl bg-rose-500 text-white flex items-center justify-center shadow-xs">
                   <ArrowDownLeft className="w-4 h-4" />
