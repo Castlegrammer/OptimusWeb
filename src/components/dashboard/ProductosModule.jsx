@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Package, Plus, Search, QrCode, X, Trash2, Edit2, RefreshCw, Loader2, Camera, AlertCircle, CheckCircle2, Barcode, Tag } from 'lucide-react';
 import api from '../../services/api';
 import BarcodeScannerModal from '../common/BarcodeScannerModal';
+import ConfirmModal from '../common/ConfirmModal';
 
 export default function ProductosModule({ bcvRate = 884.75 }) {
   const [products, setProducts] = useState([]);
@@ -125,13 +126,17 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
     try {
       const selectedCat = newCategory || (categories.length > 0 ? categories[0].nombre : 'General');
+      const matchedCatObj = categories.find(c => (c.nombre || '').toLowerCase() === selectedCat.toLowerCase());
+      const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === newSupplier.trim().toLowerCase());
       const skuText = newSku.trim() ? `SKU: ${newSku.trim()}` : '';
 
       await api.productos.create({
         nombre: newName.trim(),
         descripcion: skuText,
         categoria: selectedCat,
+        categoria_uuid: matchedCatObj?.uuid || null,
         proveedor: newSupplier.trim(),
+        proveedor_uuid: matchedSupObj?.uuid || null,
         costo: parseFloat(newCost) || 0,
         precio: parseFloat(newPrice) || 0,
         cantidad: parseFloat(newStock) || 0,
@@ -182,15 +187,19 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
     setModalError('');
 
     try {
-      const targetUuid = editingProduct.uuid || editingProduct.id;
+      const targetUuid = editingProduct.id || editingProduct.uuid;
       const skuText = editSku.trim() ? `SKU: ${editSku.trim()}` : '';
       const selectedCat = editCategory || (categories.length > 0 ? categories[0].nombre : 'General');
+      const matchedCatObj = categories.find(c => (c.nombre || '').toLowerCase() === selectedCat.toLowerCase());
+      const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === editSupplier.trim().toLowerCase());
 
       const updatePayload = {
         nombre: editName.trim(),
         descripcion: skuText,
         categoria: selectedCat,
+        categoria_uuid: matchedCatObj?.uuid || null,
         proveedor: editSupplier.trim(),
+        proveedor_uuid: matchedSupObj?.uuid || null,
         costo: parseFloat(editCost) || 0,
         precio: parseFloat(editPrice) || 0,
         cantidad: parseFloat(editStock) || 0,
@@ -216,14 +225,27 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
     }
   };
 
-  const handleDeleteProduct = async (uuid, name) => {
-    if (!window.confirm(`¿Estás seguro de eliminar "${name}"?`)) return;
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDeleteProduct = (uuid, name) => {
+    setDeleteTarget({ uuid, name });
+  };
+
+  const confirmDeleteProduct = async () => {
+    if (!deleteTarget) return;
+    const { uuid, name } = deleteTarget;
+    setDeleting(true);
     try {
       await api.productos.delete(uuid);
-      setProducts(products.filter(p => p.uuid !== uuid));
+      setProducts(products.filter(p => (p.id || p.uuid) !== uuid && p.uuid !== uuid));
+      setDeleteTarget(null);
       showNotification(`Producto "${name}" eliminado correctamente.`);
     } catch (err) {
+      setDeleteTarget(null);
       showNotification(err.message || 'Error al eliminar producto.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -352,7 +374,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   const stock = Number(item.cantidad) || 0;
                   const priceBs = (price * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                   const isLow = stock <= 5;
-                  const itemUuid = item.uuid || item.id;
+                  const itemUuid = item.id || item.uuid;
 
                   return (
                     <tr key={itemUuid} className="hover:bg-slate-50/80 transition-colors">
@@ -834,6 +856,18 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title="Eliminar producto"
+        message={deleteTarget ? `¿Estás seguro de eliminar el producto "${deleteTarget.name}"? Esta acción se sincronizará con todos tus dispositivos.` : ''}
+        confirmText={deleting ? 'Eliminando...' : 'Sí, eliminar'}
+        cancelText="Cancelar"
+        variant="danger"
+        loading={deleting}
+        onConfirm={confirmDeleteProduct}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
 
     </div>
   );

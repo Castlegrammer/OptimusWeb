@@ -36,6 +36,8 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
   // Datos para la venta
   const [newClient, setNewClient] = useState('Consumidor Final');
+  const [isCreditSale, setIsCreditSale] = useState(false);
+  const [initialPaidAmount, setInitialPaidAmount] = useState('');
   const [availableClients, setAvailableClients] = useState([]);
   const [availableProducts, setAvailableProducts] = useState([]);
 
@@ -68,7 +70,18 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const fetchAvailableClients = async () => {
     try {
       const cls = await api.clientes.getAll();
-      setAvailableClients(Array.isArray(cls) ? cls : []);
+      if (Array.isArray(cls)) {
+        const seen = new Set();
+        const unique = cls.filter(c => {
+          const k = c.uuid || `CLI-${c.id}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+        setAvailableClients(unique);
+      } else {
+        setAvailableClients([]);
+      }
     } catch (e) {}
   };
 
@@ -92,6 +105,8 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     setSelectedProductCustom('');
     setItemQuantity('1');
     setItemPrice('');
+    setIsCreditSale(false);
+    setInitialPaidAmount('');
     if (!newClient) setNewClient('Consumidor Final');
     fetchAvailableProducts();
     fetchAvailableClients();
@@ -267,15 +282,24 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
       const totalSale = finalItems.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
       const totalBsSale = totalSale * bcvRate;
+      const cleanClientName = newClient.trim() || 'Consumidor Final';
+      const matchedClientObj = availableClients.find(
+        c => (c.nombre || c.name || '').trim().toLowerCase() === cleanClientName.toLowerCase()
+      );
+      const clientUuidToSend = matchedClientObj?.uuid || null;
+      const inicialToSend = isCreditSale
+        ? Math.min(totalSale, Math.max(0, parseFloat(initialPaidAmount) || 0))
+        : totalSale;
 
       // 1. Guardar la venta en el backend central (inserta en Ventas, VentaDetalles y descuenta en Productos)
       await api.ventas.create({
-        cliente: newClient.trim() || 'Consumidor Final',
+        cliente: cleanClientName,
+        cliente_uuid: clientUuidToSend,
         total: totalSale,
         total_usd: totalSale,
         total_bs: totalBsSale,
         tasa_bcv: bcvRate,
-        inicial: totalSale,
+        inicial: inicialToSend,
         detalles: finalItems.map(item => ({
           producto_uuid: item.producto_uuid || null,
           producto_id: item.producto_id || null,
@@ -830,6 +854,56 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Selector de Condición de Pago: Contado vs Fiado / Crédito (Sincroniza inicial con Libreta de Clientes y App Móvil) */}
+              {newClient && newClient !== 'Consumidor Final' && (
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700">Condición de Pago:</span>
+                    <div className="flex rounded-xl border border-slate-200 bg-white p-0.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCreditSale(false);
+                          setInitialPaidAmount('');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                          !isCreditSale ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        De Contado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCreditSale(true);
+                          setInitialPaidAmount('0');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                          isCreditSale ? 'bg-amber-500 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        Fiado / Crédito
+                      </button>
+                    </div>
+                  </div>
+
+                  {isCreditSale && (
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-200/70">
+                      <span className="text-[11px] text-amber-900 font-semibold">Inicial abonada hoy ($ USD):</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={initialPaidAmount}
+                        onChange={(e) => setInitialPaidAmount(e.target.value)}
+                        placeholder="0.00"
+                        className="w-28 bg-white border border-amber-300 rounded-xl px-2.5 py-1 text-right font-mono font-bold text-xs text-slate-900"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

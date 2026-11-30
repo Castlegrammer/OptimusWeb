@@ -58,23 +58,29 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const fetchKardexData = async () => {
     setKardexLoading(true);
     try {
-      const [ventasRes, comprasRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, abonosRes, pagosRes] = await Promise.allSettled([
         api.ventas.getAll(1, 300),
-        api.compras.getAll()
+        api.compras.getAll(),
+        api.abonosClientes.getAll(),
+        api.pagosProveedores.getAll()
       ]);
 
       const sales = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
       const purchases = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
+      const abonos = (abonosRes.status === 'fulfilled' && Array.isArray(abonosRes.value)) ? abonosRes.value : [];
+      const pagos = (pagosRes.status === 'fulfilled' && Array.isArray(pagosRes.value)) ? pagosRes.value : [];
 
       const movements = [];
 
       // Mapear ventas (Salida de mercancía + Ingreso monetario)
       for (const v of sales) {
         const totalUsd = Number(v.total) || 0;
+        const inicialUsd = Number(v.inicial ?? totalUsd);
+        const isFiado = (totalUsd - inicialUsd) > 0.009;
         movements.push({
           id: `v-${v.uuid || v.id}`,
           tipo: 'VENTA',
-          subtipo: 'Salida de Inventario / Ingreso en Caja',
+          subtipo: isFiado ? 'Venta a Crédito (Fiado Sincronizado)' : 'Salida de Inventario / Ingreso en Caja',
           fecha: v.fecha || v.created_at || 'Reciente',
           timestamp: new Date(v.fecha || v.created_at || Date.now()).getTime(),
           comprobante: v.id ? `#V-${String(v.id).padStart(4, '0')}` : `#V-${String(v.uuid || '').substring(0, 6)}`,
@@ -84,7 +90,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           montoBs: totalUsd * bcvRate,
           signo: '+',
           badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-          impacto: 'Salida de Stock'
+          impacto: isFiado ? 'Salida / Por Cobrar' : 'Salida de Stock'
         });
       }
 
@@ -108,6 +114,50 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         });
       }
 
+      // Mapear abonos de clientes sincronizados (AbonosClientes)
+      for (const a of abonos) {
+        const montoUsd = Number(a.monto) || 0;
+        if (montoUsd > 0) {
+          movements.push({
+            id: `a-${a.uuid || a.id}`,
+            tipo: 'ABONO',
+            subtipo: 'Cobro de Libreta (AbonosClientes Sync)',
+            fecha: a.fecha || 'Reciente',
+            timestamp: new Date(a.fecha || Date.now()).getTime(),
+            comprobante: `#AB-${String(a.uuid || a.id || '').substring(0, 6)}`,
+            tercero: a.cliente || 'Cliente Registrado',
+            rolTercero: 'Abono Cliente',
+            montoUsd,
+            montoBs: montoUsd * bcvRate,
+            signo: '+',
+            badgeColor: 'bg-blue-100 text-blue-800 border-blue-300',
+            impacto: 'Ingreso de Efectivo'
+          });
+        }
+      }
+
+      // Mapear pagos a proveedores sincronizados (PagosAProveedores)
+      for (const p of pagos) {
+        const montoUsd = Number(p.monto) || 0;
+        if (montoUsd > 0) {
+          movements.push({
+            id: `p-${p.uuid || p.id}`,
+            tipo: 'PAGO PROV',
+            subtipo: 'Pago a Proveedor (PagosAProveedores Sync)',
+            fecha: p.fecha || 'Reciente',
+            timestamp: new Date(p.fecha || Date.now()).getTime(),
+            comprobante: `#PG-${String(p.uuid || p.id || '').substring(0, 6)}`,
+            tercero: p.proveedor || 'Proveedor Registrado',
+            rolTercero: 'Pago Proveedor',
+            montoUsd,
+            montoBs: montoUsd * bcvRate,
+            signo: '-',
+            badgeColor: 'bg-amber-100 text-amber-900 border-amber-300',
+            impacto: 'Egreso a Proveedor'
+          });
+        }
+      }
+
       // Ordenar por fecha cronológica descendente (más recientes primero)
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
@@ -129,8 +179,8 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     setUpdatingId(prod.uuid || prod.id);
 
     try {
-      if (prod.uuid || prod.id) {
-        await api.productos.update(prod.uuid || prod.id, { cantidad: next });
+      if (prod.id || prod.uuid) {
+        await api.productos.update(prod.id || prod.uuid, { nombre: prod.nombre, cantidad: next });
       }
       setProducts(prev => prev.map(p => {
         if ((p.uuid || p.id) === (prod.uuid || prod.id)) {
@@ -163,8 +213,8 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
 
   // Filtrado de Kardex
   const filteredKardex = kardexMovements.filter(m => {
-    if (kardexFilter === 'ventas' && m.tipo !== 'VENTA') return false;
-    if (kardexFilter === 'compras' && m.tipo !== 'COMPRA') return false;
+    if (kardexFilter === 'ventas' && m.tipo !== 'VENTA' && m.tipo !== 'ABONO') return false;
+    if (kardexFilter === 'compras' && m.tipo !== 'COMPRA' && m.tipo !== 'PAGO PROV') return false;
     if (kardexSearch) {
       const term = kardexSearch.toLowerCase();
       return (
@@ -565,7 +615,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredKardex.map((m) => {
-                      const isVenta = m.tipo === 'VENTA';
+                      const isVenta = m.tipo === 'VENTA' || m.tipo === 'ABONO';
 
                       return (
                         <tr key={m.id} className="hover:bg-slate-50/80 transition-colors">

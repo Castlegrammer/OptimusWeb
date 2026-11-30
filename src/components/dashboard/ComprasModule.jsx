@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { ShoppingBag, Plus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { ShoppingBag, Plus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package } from 'lucide-react';
 import api from '../../services/api';
+import ConfirmModal from '../common/ConfirmModal';
 
 export default function ComprasModule({ bcvRate = 884.75 }) {
   const currentUser = api.auth.getUser();
@@ -15,6 +16,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     return [];
   });
   const [suppliersList, setSuppliersList] = useState([]);
+  const [productsList, setProductsList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
@@ -23,6 +25,10 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
   const [supplier, setSupplier] = useState('');
   const [amount, setAmount] = useState('');
+  const [selectedProdId, setSelectedProdId] = useState('');
+  const [prodQty, setProdQty] = useState('10');
+  const [prodCost, setProdCost] = useState('');
+  const [purchaseItems, setPurchaseItems] = useState([]);
 
   const showNotification = (message, type = 'success') => {
     setToast({ message, type });
@@ -62,7 +68,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     }
   };
 
-  // Cargar lista de proveedores registrados para autocompletar en el modal
+  // Cargar lista de proveedores y productos registrados para autocompletar en el modal
   useEffect(() => {
     fetchPurchases();
 
@@ -70,11 +76,51 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       if (Array.isArray(res)) setSuppliersList(res);
       else if (res && Array.isArray(res.data)) setSuppliersList(res.data);
     }).catch(() => {});
+
+    api.productos.getAll().then(res => {
+      if (Array.isArray(res)) setProductsList(res);
+    }).catch(() => {});
   }, []);
 
   const handleOpenModal = () => {
     setModalError('');
+    setPurchaseItems([]);
+    setSelectedProdId('');
+    setProdQty('10');
+    setProdCost('');
+    api.productos.getAll().then(res => {
+      if (Array.isArray(res)) setProductsList(res);
+    }).catch(() => {});
     setShowModal(true);
+  };
+
+  const handleAddPurchaseItem = () => {
+    if (!selectedProdId) return;
+    const prod = productsList.find(p => String(p.id || p.uuid) === String(selectedProdId));
+    if (!prod) return;
+    const qty = parseFloat(prodQty) || 1;
+    const cost = parseFloat(prodCost) || Number(prod.costo) || 0;
+    const sub = qty * cost;
+
+    const nextItems = [
+      ...purchaseItems,
+      {
+        id: Date.now() + Math.random(),
+        producto_id: prod.id,
+        producto_uuid: prod.uuid,
+        producto: prod.nombre,
+        cantidad: qty,
+        precio: cost,
+        total: sub,
+        stock_actual: Number(prod.cantidad) || 0
+      }
+    ];
+    setPurchaseItems(nextItems);
+    const totalCalc = nextItems.reduce((acc, i) => acc + i.total, 0);
+    setAmount(totalCalc.toFixed(2));
+    setSelectedProdId('');
+    setProdQty('10');
+    setProdCost('');
   };
 
   const handleAddPurchase = async (e) => {
@@ -89,14 +135,33 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     try {
       const numTotal = parseFloat(amount) || 0;
       const cleanProv = supplier.trim() || 'Proveedor Directo';
+      const matchProv = suppliersList.find(s => (s.nombre || s.name || '').toLowerCase() === cleanProv.toLowerCase());
       const todayDate = new Date().toISOString().split('T')[0];
 
       const res = await api.compras.create({
         proveedor: cleanProv,
+        proveedor_uuid: matchProv?.uuid || null,
         total: numTotal,
         inicial: numTotal,
-        fecha: todayDate
+        fecha: todayDate,
+        detalles: purchaseItems
       });
+
+      // Si se agregaron productos a la factura de compra, sumar automáticamente al stock en MySQL
+      for (const item of purchaseItems) {
+        if (item.cantidad > 0 && (item.producto_id || item.producto_uuid)) {
+          const newStock = (Number(item.stock_actual) || 0) + Number(item.cantidad);
+          try {
+            await api.productos.update(item.producto_id || item.producto_uuid, {
+              nombre: item.producto,
+              cantidad: newStock,
+              ...(item.precio > 0 ? { costo: item.precio } : {})
+            });
+          } catch (eUp) {
+            console.warn('Error sumando stock por compra:', eUp);
+          }
+        }
+      }
 
       const newPurchaseObj = {
         id: res?.id || res?.data?.id || Date.now(),
@@ -119,8 +184,12 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       setShowModal(false);
       setSupplier('');
       setAmount('');
-      showNotification(`Factura de $${numTotal.toFixed(2)} USD registrada exitosamente.`);
+      setPurchaseItems([]);
+      showNotification(`Factura de $${numTotal.toFixed(2)} USD registrada y sincronizada exitosamente.`);
       await fetchPurchases();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('optimus:inventory_updated'));
+      }
     } catch (err) {
       setModalError(err.message || 'No se pudo registrar la compra en la base de datos.');
     } finally {
@@ -128,8 +197,17 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     }
   };
 
-  const handleDelete = async (uuid, provName) => {
-    if (!window.confirm(`¿Estás seguro de eliminar esta compra de ${provName}?`)) return;
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDelete = (uuid, provName) => {
+    setDeleteTarget({ uuid, provName });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const { uuid } = deleteTarget;
+    setDeleting(true);
     try {
       await api.compras.delete(uuid);
       setPurchases(prev => {
@@ -139,9 +217,13 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         } catch (e) {}
         return updated;
       });
+      setDeleteTarget(null);
       showNotification('Factura de compra eliminada.');
     } catch (err) {
+      setDeleteTarget(null);
       showNotification(err.message || 'Error al eliminar factura.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -256,7 +338,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                 {filtered.map((item) => {
                   const total = Number(item.total ?? item.Total ?? item.monto ?? item.Monto ?? 0) || 0;
                   const totalBs = (total * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                  const itemUuid = item.uuid || item.id;
+                  const itemUuid = item.id || item.uuid;
                   const provName = item.proveedor || 'Proveedor Directo';
 
                   return (
@@ -341,6 +423,80 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                 <span className="text-[10px] text-slate-400 mt-1 block">Selecciona uno registrado o escribe uno nuevo</span>
               </div>
 
+              {/* Reposición de Productos en esta Factura (Opcional - Suma Stock y sincroniza CompraDetalles) */}
+              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+                <label className="block text-slate-800 font-bold text-[11px] flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Productos Recibidos (Opcional • Suma al Stock):</span>
+                </label>
+                <select
+                  value={selectedProdId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedProdId(val);
+                    const p = productsList.find(x => String(x.id || x.uuid) === String(val));
+                    if (p) setProdCost(String(p.costo || '1.00'));
+                  }}
+                  className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 font-semibold"
+                >
+                  <option value="">-- Seleccionar producto para sumar stock --</option>
+                  {productsList.map(p => (
+                    <option key={p.id || p.uuid} value={p.id || p.uuid}>
+                      {p.nombre} (Stock: {p.cantidad} • Costo: ${Number(p.costo || 0).toFixed(2)})
+                    </option>
+                  ))}
+                </select>
+
+                {selectedProdId && (
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <span className="text-[10px] text-slate-500 font-bold block">Cant. (+):</span>
+                      <input
+                        type="number"
+                        min="1"
+                        value={prodQty}
+                        onChange={(e) => setProdQty(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 font-mono font-bold text-xs"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 font-bold block">Costo ($):</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={prodCost}
+                        onChange={(e) => setProdCost(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 font-mono font-bold text-xs"
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        onClick={handleAddPurchaseItem}
+                        className="w-full py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-[11px]"
+                      >
+                        + Agregar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {purchaseItems.length > 0 && (
+                  <div className="divide-y divide-slate-200/70 border-t border-slate-200 pt-1.5 space-y-1">
+                    {purchaseItems.map(item => (
+                      <div key={item.id} className="flex items-center justify-between text-[11px] pt-1">
+                        <span className="font-semibold text-slate-800 truncate">
+                          +{item.cantidad}x {item.producto}
+                        </span>
+                        <span className="font-mono font-bold text-blue-700">
+                          ${item.total.toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="block text-slate-700 font-bold mb-1">Monto Total Factura ($ USD):</label>
                 <input
@@ -405,6 +561,18 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title="Eliminar compra"
+        message={deleteTarget ? `¿Estás seguro de eliminar esta factura de compra de "${deleteTarget.provName}"?` : ''}
+        confirmText={deleting ? 'Eliminando...' : 'Sí, eliminar'}
+        cancelText="Cancelar"
+        variant="danger"
+        loading={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
 
     </div>
   );

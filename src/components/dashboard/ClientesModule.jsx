@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
+import ConfirmModal from '../common/ConfirmModal';
 import { 
   Users, 
   Plus, 
@@ -54,45 +55,139 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     } catch (e) {}
   }, []);
 
-  // Cargar clientes reales directamente desde la base de datos MySQL en Coolify
+  // Cargar clientes, ventas a crédito y abonos reales directamente desde la base de datos MySQL en Coolify
   const fetchDbClients = async () => {
     setLoading(true);
     try {
-      const dbClients = await api.clientes.getAll();
+      const [dbClientsRes, ventasRes, abonosRes] = await Promise.allSettled([
+        api.clientes.getAll(),
+        api.ventas.getAll(1, 500),
+        api.abonosClientes.getAll()
+      ]);
+
+      const dbClients = (dbClientsRes.status === 'fulfilled' && Array.isArray(dbClientsRes.value)) ? dbClientsRes.value : [];
+      const dbVentas = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
+      const dbAbonos = (abonosRes.status === 'fulfilled' && Array.isArray(abonosRes.value)) ? abonosRes.value : [];
+
       let localHistories = {};
       try {
         const saved = localStorage.getItem(HISTORIES_STORAGE_KEY);
         if (saved) localHistories = JSON.parse(saved);
       } catch (e) {}
 
-      if (Array.isArray(dbClients)) {
-        if (dbClients.length > 0) {
-          const mapped = dbClients.map(db => {
-            const cliKey = db.uuid || `CLI-${db.id}`;
-            const savedData = localHistories[cliKey] || localHistories[db.nombre] || {};
-            const debt = savedData.debtUsd !== undefined ? savedData.debtUsd : 0;
-            return {
-              id: cliKey,
-              uuid: db.uuid,
-              name: db.nombre,
-              nickname: db.responsable || db.zona || 'Cliente Registrado',
-              phone: db.telefono || '',
-              debtUsd: debt,
-              creditLimit: savedData.creditLimit || 50,
-              status: debt > 0 ? 'Al día' : 'Solvente',
-              history: savedData.history || []
-            };
-          });
-          setClients(mapped);
-          try {
-            localStorage.setItem(CLIENTS_CACHE_KEY, JSON.stringify(mapped));
-          } catch (e) {}
-        } else {
-          setClients([]);
-          try {
-            localStorage.removeItem(CLIENTS_CACHE_KEY);
-          } catch (e) {}
+      if (dbClients.length > 0) {
+        // Deduplicar por UUID o ID único
+        const seenKeys = new Set();
+        const uniqueDbClients = [];
+        for (const db of dbClients) {
+          const k = db.uuid || `CLI-${db.id}`;
+          if (!seenKeys.has(k)) {
+            seenKeys.add(k);
+            uniqueDbClients.push(db);
+          }
         }
+
+        const mapped = uniqueDbClients.map(db => {
+          const cliKey = db.uuid || `CLI-${db.id}`;
+          const cliNameLower = String(db.nombre || '').trim().toLowerCase();
+          const savedData = localHistories[cliKey] || localHistories[db.nombre] || {};
+          const localHistoryList = Array.isArray(savedData.history) ? [...savedData.history] : [];
+          const seenTxIds = new Set(localHistoryList.map(t => String(t.id)));
+
+          // 1. Integrar Ventas a Crédito (donde total > inicial) sincronizadas desde Móvil o Web en MySQL
+          const clientCreditSales = dbVentas.filter(v => {
+            const vCliUuid = v.cliente_uuid || null;
+            const vCliName = String(v.cliente || '').trim().toLowerCase();
+            const matchesClient = (db.uuid && vCliUuid === db.uuid) || (cliNameLower && vCliName === cliNameLower);
+            const totalV = Number(v.total ?? v.total_usd ?? 0);
+            const inicialV = Number(v.inicial ?? totalV);
+            return matchesClient && (totalV - inicialV > 0.009);
+          });
+
+          for (const v of clientCreditSales) {
+            const txId = `sync-venta-${v.uuid || v.id}`;
+            if (!seenTxIds.has(txId)) {
+              const totalV = Number(v.total ?? v.total_usd ?? 0);
+              const inicialV = Number(v.inicial ?? 0);
+              const pendingV = Math.max(0, totalV - inicialV);
+              seenTxIds.add(txId);
+              localHistoryList.push({
+                id: txId,
+                date: v.fecha || 'Sincronizado',
+                time: 'MySQL Sync',
+                type: 'fiado',
+                desc: v.productos_resumen ? `Fiado: ${v.productos_resumen}` : 'Venta a crédito sincronizada',
+                amountUsd: pendingV,
+                paymentMethod: '-',
+                balanceAfter: 0,
+                isSyncedFromDb: true
+              });
+            }
+          }
+
+          // 2. Integrar Abonos de Clientes sincronizados desde Móvil o Web en la tabla AbonosClientes de MySQL
+          const clientAbonos = dbAbonos.filter(a => {
+            const aCliUuid = a.cliente_uuid || null;
+            const aCliName = String(a.cliente || '').trim().toLowerCase();
+            return (db.uuid && aCliUuid === db.uuid) || (cliNameLower && aCliName === cliNameLower);
+          });
+
+          for (const a of clientAbonos) {
+            const txId = `sync-abono-${a.uuid || a.id}`;
+            const montoA = Number(a.monto || 0);
+            // Evitar duplicar si ya existe un movimiento local con el mismo uuid o monto exacto recién creado
+            const alreadyInLocal = seenTxIds.has(txId) || localHistoryList.some(t => t.abonoUuid === a.uuid);
+            if (!alreadyInLocal && montoA > 0) {
+              seenTxIds.add(txId);
+              localHistoryList.push({
+                id: txId,
+                abonoUuid: a.uuid,
+                date: a.fecha || 'Sincronizado',
+                time: 'MySQL Sync',
+                type: 'abono',
+                desc: 'Abono sincronizado en Base de Datos',
+                amountUsd: montoA,
+                paymentMethod: 'Sincronizado (Móvil / Web)',
+                balanceAfter: 0,
+                isSyncedFromDb: true
+              });
+            }
+          }
+
+          // 3. Calcular saldo real si hay movimientos sincronizados desde BD o usar el guardado
+          let calculatedDebt = savedData.debtUsd !== undefined ? Number(savedData.debtUsd) : 0;
+          if (localHistoryList.some(t => t.isSyncedFromDb)) {
+            const totalFiados = localHistoryList
+              .filter(t => t.type === 'fiado')
+              .reduce((acc, t) => acc + (Number(t.amountUsd) || 0), 0);
+            const totalAbonos = localHistoryList
+              .filter(t => t.type === 'abono')
+              .reduce((acc, t) => acc + (Number(t.amountUsd) || 0), 0);
+            calculatedDebt = Math.max(0, totalFiados - totalAbonos);
+          }
+
+          return {
+            id: cliKey,
+            dbId: db.id,
+            uuid: db.uuid,
+            name: db.nombre,
+            nickname: db.responsable || db.zona || 'Cliente Registrado',
+            phone: db.telefono || '',
+            debtUsd: calculatedDebt,
+            creditLimit: savedData.creditLimit || 50,
+            status: calculatedDebt > 0 ? 'Al día' : 'Solvente',
+            history: localHistoryList
+          };
+        });
+        setClients(mapped);
+        try {
+          localStorage.setItem(CLIENTS_CACHE_KEY, JSON.stringify(mapped));
+        } catch (e) {}
+      } else {
+        setClients([]);
+        try {
+          localStorage.removeItem(CLIENTS_CACHE_KEY);
+        } catch (e) {}
       }
     } catch (err) {
       console.warn('Aviso: no se pudieron cargar clientes de MySQL:', err);
@@ -145,8 +240,8 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // 1. REGISTRAR ABONO
-  const handleConfirmAbono = (e) => {
+  // 1. REGISTRAR ABONO (Sincronizado en tiempo real con AbonosClientes en MySQL y App Móvil)
+  const handleConfirmAbono = async (e) => {
     e.preventDefault();
     if (!clientForAbono || !abonoAmount) return;
 
@@ -160,6 +255,21 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     const client = clients.find(c => c.id === clientForAbono.id);
     if (!client) return;
 
+    setSaving(true);
+    let syncedAbonoUuid = `abo-${Date.now()}`;
+    try {
+      const abonoRes = await api.abonosClientes.create({
+        cliente: client.name,
+        cliente_uuid: client.uuid || null,
+        monto: Number(amountInUsd.toFixed(2)),
+      });
+      if (abonoRes?.uuid) syncedAbonoUuid = abonoRes.uuid;
+    } catch (errSync) {
+      console.warn('Error sincronizando abono en servidor:', errSync);
+    } finally {
+      setSaving(false);
+    }
+
     const newDebt = Math.max(0, client.debtUsd - amountInUsd);
     const newStatus = newDebt === 0 ? 'Solvente' : 'Al día';
 
@@ -168,14 +278,16 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     const timeStr = now.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true });
 
     const newTx = {
-      id: `tx-${Date.now()}`,
+      id: `sync-abono-${syncedAbonoUuid}`,
+      abonoUuid: syncedAbonoUuid,
       date: dateStr,
       time: timeStr,
       type: 'abono',
-      desc: abonoNote.trim() || 'Abono a la cuenta',
+      desc: abonoNote.trim() || 'Abono a la cuenta (Sincronizado MySQL)',
       amountUsd: amountInUsd,
       paymentMethod: abonoMethod,
-      balanceAfter: newDebt
+      balanceAfter: newDebt,
+      isSyncedFromDb: true
     };
 
     const updatedClients = clients.map(c => {
@@ -232,8 +344,8 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     showToast(`¡Abono de $${amountInUsd.toFixed(2)} registrado para ${client.name}!`);
   };
 
-  // 2. ANOTAR FIADO RÁPIDO
-  const handleConfirmFiado = (e) => {
+  // 2. ANOTAR FIADO RÁPIDO (Sincronizado en tiempo real como Venta a Crédito con inicial=0 en MySQL y App Móvil)
+  const handleConfirmFiado = async (e) => {
     e.preventDefault();
     if (!clientForFiado || !fiadoAmount) return;
 
@@ -243,6 +355,49 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     const client = clients.find(c => c.id === clientForFiado.id);
     if (!client) return;
 
+    const cleanDesc = fiadoDesc.trim() || 'Compra fiada en mostrador';
+    let syncedVentaUuid = `fiado-${Date.now()}`;
+
+    setSaving(true);
+    try {
+      const pad = (n) => String(n).padStart(2, '0');
+      const d = new Date();
+      const fechaSql = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      const vUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `vnt-fiado-${Date.now()}`;
+      const vdUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `vdet-fiado-${Date.now()}`;
+
+      await api.sync.push({
+        ventas: [
+          {
+            uuid: vUuid,
+            cliente: client.name,
+            cliente_uuid: client.uuid || null,
+            fecha: fechaSql,
+            total: Number(amountInUsd.toFixed(2)),
+            inicial: 0,
+            eliminado: 0,
+          },
+        ],
+        venta_detalles: [
+          {
+            uuid: vdUuid,
+            venta_uuid: vUuid,
+            producto: cleanDesc,
+            cantidad: 1,
+            precio: Number(amountInUsd.toFixed(2)),
+            total: Number(amountInUsd.toFixed(2)),
+            fecha: fechaSql,
+            eliminado: 0,
+          },
+        ],
+      });
+      syncedVentaUuid = vUuid;
+    } catch (errFiado) {
+      console.warn('Error sincronizando fiado en servidor:', errFiado);
+    } finally {
+      setSaving(false);
+    }
+
     const newDebt = client.debtUsd + amountInUsd;
     const newStatus = client.status === 'Solvente' ? 'Al día' : client.status;
 
@@ -251,14 +406,15 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     const timeStr = now.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true });
 
     const newTx = {
-      id: `tx-${Date.now()}`,
+      id: `sync-venta-${syncedVentaUuid}`,
       date: dateStr,
       time: timeStr,
       type: 'fiado',
-      desc: fiadoDesc.trim() || 'Compra fiada en mostrador',
+      desc: cleanDesc,
       amountUsd: amountInUsd,
       paymentMethod: '-',
-      balanceAfter: newDebt
+      balanceAfter: newDebt,
+      isSyncedFromDb: true
     };
 
     const updatedClients = clients.map(c => {
@@ -400,7 +556,7 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     setEditClientError('');
 
     try {
-      const targetUuid = editingClient.uuid || editingClient.id;
+      const targetUuid = editingClient.dbId || editingClient.uuid || editingClient.id;
       const limit = parseFloat(editClientLimit) || 50;
       const updatePayload = {
         nombre: editClientName.trim(),
@@ -454,10 +610,19 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     }
   };
 
-  const handleDeleteClient = async (client) => {
-    if (!window.confirm(`¿Estás seguro de eliminar al cliente "${client.name}"?`)) return;
+  const [deleteClientTarget, setDeleteClientTarget] = useState(null);
+  const [deletingClient, setDeletingClient] = useState(false);
+
+  const handleDeleteClient = (client) => {
+    setDeleteClientTarget(client);
+  };
+
+  const confirmDeleteClient = async () => {
+    if (!deleteClientTarget) return;
+    const client = deleteClientTarget;
+    setDeletingClient(true);
     try {
-      const targetUuid = client.uuid || client.id;
+      const targetUuid = client.dbId || client.uuid || client.id;
       await api.clientes.delete(targetUuid);
       const updated = clients.filter(c => c.id !== client.id && c.uuid !== targetUuid);
       setClients(updated);
@@ -467,9 +632,13 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
       if (selectedClientForPassbook && selectedClientForPassbook.id === client.id) {
         setSelectedClientForPassbook(null);
       }
+      setDeleteClientTarget(null);
       showToast(`Cliente "${client.name}" eliminado.`);
     } catch (err) {
+      setDeleteClientTarget(null);
       showToast(err.message || 'Error al eliminar cliente.');
+    } finally {
+      setDeletingClient(false);
     }
   };
 
@@ -1501,6 +1670,18 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={!!deleteClientTarget}
+        title="Eliminar cliente"
+        message={deleteClientTarget ? `¿Estás seguro de eliminar al cliente "${deleteClientTarget.name}"? Esta acción se sincronizará con todos tus dispositivos.` : ''}
+        confirmText={deletingClient ? 'Eliminando...' : 'Sí, eliminar'}
+        cancelText="Cancelar"
+        variant="danger"
+        loading={deletingClient}
+        onConfirm={confirmDeleteClient}
+        onCancel={() => !deletingClient && setDeleteClientTarget(null)}
+      />
 
     </div>
   );

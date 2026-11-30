@@ -156,7 +156,8 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
 
     filteredVentas.forEach(v => {
       const vUsd = Number(v.total ?? v.total_usd ?? 0);
-      const vBs = Number(v.total_bs ?? (vUsd * (v.tasa_bcv || bcvRate)));
+      const rawBs = Number(v.total_bs) || 0;
+      const vBs = rawBs > 0 ? rawBs : (vUsd * (Number(v.tasa_bcv) || bcvRate));
       totalVentasUsd += vUsd;
       totalVentasBs += vBs;
 
@@ -736,7 +737,8 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
                 {displayedSales.slice(0, 50).map((s, idx) => {
                   const ref = s.id ? `#V-${String(s.id).padStart(4, '0')}` : `#V-${String(s.uuid || '').substring(0, 6)}`;
                   const totalUsd = Number(s.total ?? s.total_usd ?? 0);
-                  const totalBs = Number(s.total_bs ?? (totalUsd * (s.tasa_bcv || bcvRate)));
+                  const rawBs = Number(s.total_bs) || 0;
+                  const totalBs = rawBs > 0 ? rawBs : (totalUsd * (Number(s.tasa_bcv) || bcvRate));
                   const resumen = s.productos_resumen || (Array.isArray(s.detalles) && s.detalles.length > 0 
                     ? s.detalles.map(d => `${d.cantidad}x ${d.producto}`).join(', ') 
                     : 'Venta Mostrador');

@@ -58,8 +58,8 @@ function formatFriendlyError(rawError, status = null) {
     return 'Ya existe un registro con estos mismos datos en la base de datos.';
   }
 
-  if (text.includes('er_bad_field_error')) {
-    return 'Hubo un error de compatibilidad con las columnas de la base de datos.';
+  if (text.includes('er_bad_field_error') || text.includes('unknown column') || text.includes('discrepancia en las columnas')) {
+    return 'No se pudo completar la operación en este momento. Por favor, intenta nuevamente.';
   }
 
   if (status === 404) {
@@ -511,25 +511,31 @@ export const api = {
     async create(compraData) {
       const payload = {
         proveedor: compraData.proveedor || '',
+        proveedor_uuid: compraData.proveedor_uuid || null,
         fecha: compraData.fecha || new Date().toISOString().split('T')[0],
         total: Number(compraData.total) || 0,
         inicial: Number(compraData.inicial !== undefined ? compraData.inicial : compraData.total) || 0,
       };
 
+      let createdCompra = null;
+      let cUuid = null;
+
       try {
-        return await request('/compras', {
+        createdCompra = await request('/compras', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        cUuid = createdCompra?.uuid || createdCompra?.data?.uuid;
       } catch (err) {
-        const cUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `com-${Date.now()}`;
-        return await request('/sync/push', {
+        cUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `com-${Date.now()}`;
+        createdCompra = await request('/sync/push', {
           method: 'POST',
           body: JSON.stringify({
             compras: [
               {
                 uuid: cUuid,
                 proveedor: payload.proveedor,
+                proveedor_uuid: payload.proveedor_uuid,
                 fecha: payload.fecha,
                 total: payload.total,
                 inicial: payload.inicial,
@@ -539,6 +545,34 @@ export const api = {
           }),
         });
       }
+
+      // Si la compra incluye detalles de productos (para sumar stock y sincronizar compra_detalles)
+      if (Array.isArray(compraData.detalles) && compraData.detalles.length > 0 && cUuid) {
+        const compraDetallesPayload = compraData.detalles.map((d, idx) => ({
+          uuid: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `cdet-${Date.now()}-${idx}`,
+          compra_uuid: cUuid,
+          producto_uuid: d.producto_uuid || null,
+          producto: d.producto || 'Producto',
+          cantidad: Number(d.cantidad) || 1,
+          precio: Number(d.precio ?? d.costo) || 0,
+          total: Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio ?? d.costo) || 0)),
+          fecha: payload.fecha,
+          eliminado: 0,
+        }));
+        try {
+          await request('/sync/push', {
+            method: 'POST',
+            body: JSON.stringify({
+              dispositivo_id: 'web-dashboard-pos',
+              compra_detalles: compraDetallesPayload,
+            }),
+          });
+        } catch (eDet) {
+          console.warn('Aviso sincronizando compra_detalles:', eDet);
+        }
+      }
+
+      return createdCompra;
     },
     async delete(uuid) {
       return await request(`/compras/${uuid}`, {
@@ -584,10 +618,138 @@ export const api = {
     },
   },
 
-  // Estado del Dashboard en Vivo
+  // Estado del Dashboard en Vivo y Sincronización Bidireccional Completa
   dashboard: {
     async getStatus() {
       return await request('/sync/status');
+    },
+  },
+
+  // Sincronización Remota Directa (PUSH / PULL con Móvil y MySQL)
+  sync: {
+    async push(payload) {
+      return await request('/sync/push', {
+        method: 'POST',
+        body: JSON.stringify({
+          dispositivo_id: 'web-dashboard-pos',
+          ...payload,
+        }),
+      });
+    },
+    async pull(since = '2000-01-01') {
+      return await request(`/sync/pull?since=${encodeURIComponent(since)}`);
+    },
+  },
+
+  // Abonos de Clientes (Sincronizados con tabla AbonosClientes en MySQL y App Móvil)
+  abonosClientes: {
+    async getAll() {
+      try {
+        const syncRes = await request('/sync/pull?since=2000-01-01');
+        if (syncRes && syncRes.data && Array.isArray(syncRes.data.abonos_clientes)) {
+          return syncRes.data.abonos_clientes
+            .filter((a) => Number(a.eliminado ?? a.Eliminado ?? 0) !== 1)
+            .map((a) => ({
+              id: a.id || a.IDAbono || a.ID,
+              uuid: a.uuid || `ABO-${a.id || a.IDAbono}`,
+              cliente: a.cliente || a.Cliente || '',
+              cliente_uuid: a.cliente_uuid || null,
+              fecha: a.fecha || a.Fecha || '',
+              monto: Number(a.monto ?? a.Monto ?? 0),
+              cuenta_id: a.cuenta_id,
+              updated_at: a.updated_at || '',
+            }));
+        }
+      } catch (e) {
+        console.warn('Error obteniendo abonos_clientes:', e);
+      }
+      return [];
+    },
+    async create({ cliente, cliente_uuid = null, monto, fecha }) {
+      const abonoUuid = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `abo-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const abonoFecha = fecha || getNowTimestamp();
+      const res = await request('/sync/push', {
+        method: 'POST',
+        body: JSON.stringify({
+          dispositivo_id: 'web-dashboard-pos',
+          abonos_clientes: [
+            {
+              uuid: abonoUuid,
+              cliente: cliente || '',
+              cliente_uuid: cliente_uuid || null,
+              fecha: abonoFecha,
+              monto: Number(monto) || 0,
+              eliminado: 0,
+            },
+          ],
+        }),
+      });
+      return {
+        ...res,
+        uuid: abonoUuid,
+        cliente,
+        cliente_uuid,
+        fecha: abonoFecha,
+        monto: Number(monto) || 0,
+      };
+    },
+  },
+
+  // Pagos a Proveedores (Sincronizados con tabla PagosAProveedores en MySQL y App Móvil)
+  pagosProveedores: {
+    async getAll() {
+      try {
+        const syncRes = await request('/sync/pull?since=2000-01-01');
+        if (syncRes && syncRes.data && Array.isArray(syncRes.data.pagos_proveedores)) {
+          return syncRes.data.pagos_proveedores
+            .filter((p) => Number(p.eliminado ?? p.Eliminado ?? 0) !== 1)
+            .map((p) => ({
+              id: p.id || p.IDAbono || p.IDPago || p.ID,
+              uuid: p.uuid || `PAG-${p.id || p.IDAbono}`,
+              proveedor: p.proveedor || p.Proveedor || '',
+              proveedor_uuid: p.proveedor_uuid || null,
+              fecha: p.fecha || p.Fecha || '',
+              monto: Number(p.monto ?? p.Monto ?? 0),
+              cuenta_id: p.cuenta_id,
+              updated_at: p.updated_at || '',
+            }));
+        }
+      } catch (e) {
+        console.warn('Error obteniendo pagos_proveedores:', e);
+      }
+      return [];
+    },
+    async create({ proveedor, proveedor_uuid = null, monto, fecha }) {
+      const pagoUuid = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `pag-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const pagoFecha = fecha || getNowTimestamp();
+      const res = await request('/sync/push', {
+        method: 'POST',
+        body: JSON.stringify({
+          dispositivo_id: 'web-dashboard-pos',
+          pagos_proveedores: [
+            {
+              uuid: pagoUuid,
+              proveedor: proveedor || '',
+              proveedor_uuid: proveedor_uuid || null,
+              fecha: pagoFecha,
+              monto: Number(monto) || 0,
+              eliminado: 0,
+            },
+          ],
+        }),
+      });
+      return {
+        ...res,
+        uuid: pagoUuid,
+        proveedor,
+        proveedor_uuid,
+        fecha: pagoFecha,
+        monto: Number(monto) || 0,
+      };
     },
   },
 };

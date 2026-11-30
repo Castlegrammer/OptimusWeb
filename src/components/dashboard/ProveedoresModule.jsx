@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Truck, Plus, Search, Phone, FileText, X, Building2, Loader2, RefreshCw, Trash2, Edit2, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Truck, Plus, Search, Phone, FileText, X, Building2, Loader2, RefreshCw, Trash2, Edit2, AlertCircle, CheckCircle2, DollarSign, ArrowUpRight, Wallet, History } from 'lucide-react';
 import api from '../../services/api';
+import ConfirmModal from '../common/ConfirmModal';
 
 export default function ProveedoresModule({ bcvRate = 884.75 }) {
   const currentUser = api.auth.getUser();
@@ -19,6 +20,8 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
   const [search, setSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState(null);
+  const [supplierForPayment, setSupplierForPayment] = useState(null);
+  const [paymentAmount, setPaymentAmount] = useState('');
   const [modalError, setModalError] = useState('');
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
   
@@ -43,24 +46,96 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
   const fetchSuppliers = async () => {
     setLoading(true);
     try {
-      const data = await api.proveedores.getAll(search);
-      if (Array.isArray(data)) {
-        if (data.length > 0) {
-          setSuppliers(data);
-          try {
-            localStorage.setItem(PROV_STORAGE_KEY, JSON.stringify(data));
-          } catch (e) {}
-        } else {
-          setSuppliers([]);
-          try {
-            localStorage.removeItem(PROV_STORAGE_KEY);
-          } catch (e) {}
+      const [provRes, comprasRes, pagosRes] = await Promise.allSettled([
+        api.proveedores.getAll(search),
+        api.compras.getAll(),
+        api.pagosProveedores.getAll()
+      ]);
+
+      const data = (provRes.status === 'fulfilled' && Array.isArray(provRes.value)) ? provRes.value : [];
+      const compras = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
+      const pagos = (pagosRes.status === 'fulfilled' && Array.isArray(pagosRes.value)) ? pagosRes.value : [];
+
+      if (data.length > 0) {
+        // Deduplicar por UUID o ID
+        const seen = new Set();
+        const unique = [];
+        for (const p of data) {
+          const k = p.uuid || `PROV-${p.id}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            unique.push(p);
+          }
         }
+
+        const enriched = unique.map(p => {
+          const pNameLower = String(p.nombre || p.name || '').trim().toLowerCase();
+          const pCompras = compras.filter(c => {
+            const cUuid = c.proveedor_uuid || null;
+            const cName = String(c.proveedor || '').trim().toLowerCase();
+            return (p.uuid && cUuid === p.uuid) || (pNameLower && cName === pNameLower);
+          });
+          const pPagos = pagos.filter(pg => {
+            const pgUuid = pg.proveedor_uuid || null;
+            const pgName = String(pg.proveedor || '').trim().toLowerCase();
+            return (p.uuid && pgUuid === p.uuid) || (pNameLower && pgName === pNameLower);
+          });
+
+          const totalComprado = pCompras.reduce((acc, c) => acc + (Number(c.total) || 0), 0);
+          const totalInicial = pCompras.reduce((acc, c) => acc + (Number(c.inicial !== undefined ? c.inicial : c.total) || 0), 0);
+          const totalAbonado = pPagos.reduce((acc, pg) => acc + (Number(pg.monto) || 0), 0);
+          const deudaPendiente = Math.max(0, (totalComprado - totalInicial) - totalAbonado);
+
+          return {
+            ...p,
+            total_comprado: totalComprado,
+            total_pagos: totalAbonado,
+            pagos_count: pPagos.length,
+            deuda: deudaPendiente,
+            pagos_list: pPagos
+          };
+        });
+
+        setSuppliers(enriched);
+        try {
+          localStorage.setItem(PROV_STORAGE_KEY, JSON.stringify(enriched));
+        } catch (e) {}
+      } else {
+        setSuppliers([]);
+        try {
+          localStorage.removeItem(PROV_STORAGE_KEY);
+        } catch (e) {}
       }
     } catch (err) {
       console.error('Error al cargar proveedores de MySQL:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRegisterSupplierPayment = async (e) => {
+    e.preventDefault();
+    if (!supplierForPayment || !paymentAmount) return;
+    const montoNum = parseFloat(paymentAmount) || 0;
+    if (montoNum <= 0) return;
+
+    setSaving(true);
+    setModalError('');
+    try {
+      const provName = supplierForPayment.nombre || supplierForPayment.name;
+      await api.pagosProveedores.create({
+        proveedor: provName,
+        proveedor_uuid: supplierForPayment.uuid || null,
+        monto: Number(montoNum.toFixed(2))
+      });
+      setSupplierForPayment(null);
+      setPaymentAmount('');
+      showNotification(`Pago de $${montoNum.toFixed(2)} USD a "${provName}" sincronizado con MySQL y App Móvil.`);
+      await fetchSuppliers();
+    } catch (err) {
+      setModalError(err.message || 'No se pudo registrar el pago al proveedor.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -150,7 +225,7 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
     setModalError('');
 
     try {
-      const targetUuid = editingSupplier.uuid || editingSupplier.id;
+      const targetUuid = editingSupplier.id || editingSupplier.uuid;
       const updatePayload = {
         nombre: editName.trim(),
         responsable: editContact.trim() || 'Contacto Comercial',
@@ -179,8 +254,17 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
     }
   };
 
-  const handleDelete = async (uuid, provName) => {
-    if (!window.confirm(`¿Estás seguro de eliminar al proveedor "${provName}"?`)) return;
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDelete = (uuid, provName) => {
+    setDeleteTarget({ uuid, provName });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const { uuid, provName } = deleteTarget;
+    setDeleting(true);
     try {
       await api.proveedores.delete(uuid);
       setSuppliers(prev => {
@@ -190,9 +274,13 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
         } catch (e) {}
         return updated;
       });
+      setDeleteTarget(null);
       showNotification(`Proveedor "${provName}" eliminado correctamente.`);
     } catch (err) {
+      setDeleteTarget(null);
       showNotification(err.message || 'Error al eliminar proveedor.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -275,7 +363,7 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
                   <th className="py-3.5 px-5">Razón Social / RIF</th>
                   <th className="py-3.5 px-4">Contacto</th>
                   <th className="py-3.5 px-4">Teléfono</th>
-                  <th className="py-3.5 px-4">Zona / Dirección</th>
+                  <th className="py-3.5 px-4">Pagos Sincronizados</th>
                   <th className="py-3.5 px-5 text-right">Acciones</th>
                 </tr>
               </thead>
@@ -285,21 +373,40 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
                   const sRif = s.direccion || s.rif || 'Sin RIF';
                   const sResp = s.responsable || s.contact || 'Contacto Directo';
                   const sPhone = s.telefono || s.phone || 'Sin teléfono';
-                  const sUuid = s.uuid || s.id;
+                  const sUuid = s.id || s.uuid;
+                  const totalPagos = Number(s.total_pagos || 0);
+                  const pagosCount = Number(s.pagos_count || 0);
 
                   return (
-                    <tr key={sUuid} className="hover:bg-slate-50/80 transition-colors">
+                    <tr key={s.uuid || sUuid} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3.5 px-5">
                         <span className="font-bold text-slate-900 block">{sName}</span>
-                        <span className="text-[10px] text-slate-400 font-mono">{sRif}</span>
+                        <span className="text-[10px] text-slate-400 font-mono">{sRif} • {s.zona || 'Principal'}</span>
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 font-medium">{sResp}</td>
                       <td className="py-3.5 px-4 font-mono text-slate-600">{sPhone}</td>
-                      <td className="py-3.5 px-4 text-slate-500">
-                        {s.zona || 'Principal'}
+                      <td className="py-3.5 px-4">
+                        <div className="font-mono font-bold text-emerald-800">
+                          ${totalPagos.toFixed(2)} USD
+                        </div>
+                        <span className="text-[10px] text-slate-400">
+                          {pagosCount} {pagosCount === 1 ? 'pago registrado' : 'pagos registrados'}
+                        </span>
                       </td>
                       <td className="py-3.5 px-5 text-right">
-                        <div className="flex items-center justify-end gap-1">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => {
+                              setSupplierForPayment(s);
+                              setPaymentAmount('');
+                              setModalError('');
+                            }}
+                            className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold transition-colors flex items-center gap-1"
+                            title="Registrar pago o abono a proveedor (sincroniza con PagosAProveedores)"
+                          >
+                            <DollarSign className="w-3 h-3 text-emerald-600" />
+                            <span>Registrar Pago</span>
+                          </button>
                           <button
                             onClick={() => handleStartEdit(s)}
                             className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
@@ -529,6 +636,78 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
         </div>
       )}
 
+      {/* Modal Registrar Pago a Proveedor (Sincroniza con PagosAProveedores en MySQL y App Móvil) */}
+      {supplierForPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-sm w-full relative shadow-2xl text-xs space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/20">
+                  <DollarSign className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">Registrar Pago a Proveedor</h3>
+                  <p className="text-[11px] text-slate-500">{supplierForPayment.nombre || supplierForPayment.name}</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setSupplierForPayment(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {modalError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="text-[11px]">{modalError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleRegisterSupplierPayment} className="space-y-3.5">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Monto Pagado / Abonado ($ USD):</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  autoFocus
+                  placeholder="100.00"
+                  value={paymentAmount}
+                  onChange={(e) => setPaymentAmount(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 font-mono font-bold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                />
+              </div>
+
+              {paymentAmount && !isNaN(parseFloat(paymentAmount)) && (
+                <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-200 text-[11px] text-emerald-950 font-mono">
+                  Equivalente BCV: <strong className="font-extrabold">Bs. {(parseFloat(paymentAmount) * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                </div>
+              )}
+
+              <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setSupplierForPayment(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 text-white rounded-xl font-bold shadow-md shadow-emerald-500/20 flex items-center gap-1.5"
+                >
+                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{saving ? 'Sincronizando...' : 'Guardar Pago'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-6 right-6 z-50 animate-in slide-in-from-bottom-4 fade-in duration-200">
@@ -552,6 +731,18 @@ export default function ProveedoresModule({ bcvRate = 884.75 }) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title="Eliminar proveedor"
+        message={deleteTarget ? `¿Estás seguro de eliminar al proveedor "${deleteTarget.provName}"? Esta acción se sincronizará con todos tus dispositivos.` : ''}
+        confirmText={deleting ? 'Eliminando...' : 'Sí, eliminar'}
+        cancelText="Cancelar"
+        variant="danger"
+        loading={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
 
     </div>
   );

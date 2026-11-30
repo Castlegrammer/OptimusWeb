@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { FolderTree, Plus, X, Trash2, Edit2, RefreshCw, Loader2, Package, AlertCircle, CheckCircle2 } from 'lucide-react';
 import api from '../../services/api';
+import ConfirmModal from '../common/ConfirmModal';
 
 export default function CategoriasModule() {
   const currentUser = api.auth.getUser();
@@ -22,6 +23,8 @@ export default function CategoriasModule() {
   const [editName, setEditName] = useState('');
   const [modalError, setModalError] = useState('');
   const [toast, setToast] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const showNotification = (message, type = 'success') => {
     setToast({ message, type });
@@ -62,6 +65,9 @@ export default function CategoriasModule() {
 
   useEffect(() => {
     fetchCategories();
+    const handleFocus = () => fetchCategories();
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
   }, []);
 
   const handleOpenModal = () => {
@@ -146,8 +152,14 @@ export default function CategoriasModule() {
     }
   };
 
-  const handleDelete = async (uuid, catName) => {
-    if (!window.confirm(`¿Estás seguro de eliminar la categoría "${catName}"?`)) return;
+  const handleDelete = (uuid, catName) => {
+    setDeleteTarget({ uuid, name: catName });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    const { uuid, name: catName } = deleteTarget;
     try {
       await api.categorias.delete(uuid);
       setCategories(prev => {
@@ -157,9 +169,13 @@ export default function CategoriasModule() {
         } catch (e) {}
         return updated;
       });
+      setDeleteTarget(null);
       showNotification(`Categoría "${catName}" eliminada correctamente.`);
     } catch (err) {
-      showNotification(err.message || 'Error al eliminar la categoría.', 'error');
+      setDeleteTarget(null);
+      showNotification(err.message || 'No se pudo eliminar la categoría. Intenta nuevamente.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -393,6 +409,19 @@ export default function CategoriasModule() {
           </div>
         </div>
       )}
+
+      {/* Modal de Confirmación Personalizado */}
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title="Eliminar categoría"
+        message={deleteTarget ? `¿Estás seguro de eliminar la categoría "${deleteTarget.name}"? Esta acción se sincronizará con todos tus dispositivos.` : ''}
+        confirmText={deleting ? 'Eliminando...' : 'Sí, eliminar'}
+        cancelText="Cancelar"
+        variant="danger"
+        loading={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
 
       {/* Toast Notification */}
       {toast && (

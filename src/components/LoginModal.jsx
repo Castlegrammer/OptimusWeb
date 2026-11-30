@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, ArrowRight, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import ConfirmModal from './common/ConfirmModal';
 
 export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
   const [email, setEmail] = useState('');
@@ -7,6 +8,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loggedIn, setLoggedIn] = useState(false);
+  const [showRecoveryInfo, setShowRecoveryInfo] = useState(false);
 
   if (!isOpen) return null;
 
@@ -82,7 +84,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
                 </label>
                 <a
                   href="#recuperar"
-                  onClick={(e) => { e.preventDefault(); alert("Te enviaremos un enlace de recuperación a tu correo."); }}
+                  onClick={(e) => { e.preventDefault(); setShowRecoveryInfo(true); }}
                   className="text-[11px] text-neutral-500 hover:text-neutral-900 transition-colors"
                 >
                   ¿La olvidaste?
@@ -137,6 +139,17 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
         </div>
 
       </div>
+
+      <ConfirmModal
+        isOpen={showRecoveryInfo}
+        title="Recuperación de contraseña"
+        message="Te enviaremos un enlace de recuperación a tu correo electrónico registrado."
+        confirmText="Entendido"
+        cancelText=""
+        variant="info"
+        onConfirm={() => setShowRecoveryInfo(false)}
+        onCancel={() => setShowRecoveryInfo(false)}
+      />
     </div>
   );
 }
