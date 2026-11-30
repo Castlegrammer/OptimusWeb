@@ -157,7 +157,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       window.dispatchEvent(new Event('optimus:data_updated'));
       await fetchProducts();
     } catch (err) {
-      setModalError(err.message || 'No se pudo guardar el producto en la base de datos.');
+      setModalError(err.message || 'No se pudo guardar el producto. Intenta nuevamente.');
     } finally {
       setSaving(false);
     }
@@ -270,10 +270,10 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base font-extrabold text-slate-900">Catálogo de Productos & Precios</h2>
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Conectado a MySQL en vivo" />
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Artículos guardados en tu base de datos central. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
+            Administra los artículos y precios de tu negocio. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
           </p>
         </div>
 
@@ -282,7 +282,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
             onClick={fetchProducts}
             disabled={loading}
             className="p-2.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-2xl transition-all"
-            title="Recargar desde la base de datos"
+            title="Actualizar catálogo"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -347,12 +347,12 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         {loading ? (
           <div className="p-12 text-center flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
             <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-            <span>Consultando productos en la base de datos...</span>
+            <span>Cargando productos...</span>
           </div>
         ) : products.length === 0 ? (
           <div className="p-12 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-2">
             <Package className="w-8 h-8 text-slate-300" />
-            <p className="font-bold text-slate-700 text-sm">No hay productos registrados en la base de datos</p>
+            <p className="font-bold text-slate-700 text-sm">No hay productos registrados</p>
             <p className="text-slate-400">Haz clic en "Nuevo Producto" para añadir tus artículos al catálogo.</p>
           </div>
         ) : (
@@ -443,7 +443,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 </div>
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">Agregar Producto al Catálogo</h3>
-                  <p className="text-[11px] text-slate-500">Se guardará en la base de datos central de tu cuenta</p>
+                  <p className="text-[11px] text-slate-500">Añade un nuevo artículo a tu inventario</p>
                 </div>
               </div>
 
@@ -540,7 +540,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 >
                   <option value="" disabled>-- Selecciona una categoría --</option>
                   {categories.length === 0 ? (
-                    <option value="General">General (Sin categorías creadas en tu BD)</option>
+                    <option value="General">General (Sin categorías creadas)</option>
                   ) : (
                     categories.map((c) => (
                       <option key={c.uuid || c.id} value={c.nombre}>
@@ -551,7 +551,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 </select>
                 {categories.length === 0 && (
                   <p className="text-[10px] text-amber-600 mt-1 font-medium">
-                    Tip: Ve al módulo de Categorías para crear tus propias categorías en la base de datos.
+                    Tip: Ve al módulo de Categorías para crear tus propias categorías.
                   </p>
                 )}
               </div>
@@ -642,7 +642,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 </div>
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">Editar Producto</h3>
-                  <p className="text-[11px] text-slate-500">Se actualizará en MySQL y en el punto de venta</p>
+                  <p className="text-[11px] text-slate-500">Los cambios se reflejarán en tu punto de venta</p>
                 </div>
               </div>
 
@@ -737,7 +737,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 >
                   <option value="" disabled>-- Selecciona una categoría --</option>
                   {categories.length === 0 ? (
-                    <option value="General">General (Sin categorías creadas en tu BD)</option>
+                    <option value="General">General (Sin categorías creadas)</option>
                   ) : (
                     categories.map((c) => (
                       <option key={c.uuid || c.id} value={c.nombre}>

@@ -46,10 +46,10 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
             360
           </div>
           <h3 className="text-xl font-bold tracking-tight text-neutral-950">
-            Acceso a Optimus360 Web
+            Acceso a Optimus360
           </h3>
           <p className="text-xs text-neutral-500 mt-1">
-            Ingresa a tu panel administrativo o terminal web desde cualquier navegador.
+            Ingresa a tu panel administrativo y punto de venta.
           </p>
         </div>
 
@@ -126,7 +126,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
               disabled={loading}
               className="w-full py-2.5 px-4 bg-neutral-950 hover:bg-neutral-800 disabled:opacity-50 text-white font-semibold rounded-xl text-xs transition-colors flex items-center justify-center gap-2 mt-2"
             >
-              <span>{loading ? 'Verificando...' : 'Entrar al panel web'}</span>
+              <span>{loading ? 'Verificando...' : 'Entrar al panel'}</span>
               {!loading && <ArrowRight className="w-3.5 h-3.5" />}
             </button>
           </form>
@@ -135,7 +135,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
         {/* Footer Note */}
         <div className="mt-6 pt-4 border-t border-neutral-100 flex items-center justify-center gap-1.5 text-[11px] text-neutral-500 text-center">
           <ShieldCheck className="w-3.5 h-3.5 text-neutral-600" />
-          <span>Acceso seguro cifrado con TLS 1.3</span>
+          <span>Acceso seguro y protegido</span>
         </div>
 
       </div>

@@ -22,7 +22,7 @@ export default function BcvExchangeWidget({ onRatesUpdated }) {
         fetch('https://ve.dolarapi.com/v1/euros'),
       ]);
 
-      if (!dolaresRes.ok || !eurosRes.ok) throw new Error('Error al conectar con la API');
+      if (!dolaresRes.ok || !eurosRes.ok) throw new Error('No se pudieron actualizar las tasas');
 
       const dolares = await dolaresRes.json();
       const euros = await eurosRes.json();
@@ -53,7 +53,7 @@ export default function BcvExchangeWidget({ onRatesUpdated }) {
       setRates((prev) => ({
         ...prev,
         loading: false,
-        lastUpdate: 'Actualizado (Caché local)',
+        lastUpdate: 'Valores de referencia',
       }));
     }
   };

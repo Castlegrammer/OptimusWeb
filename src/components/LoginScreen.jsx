@@ -38,7 +38,7 @@ export default function LoginScreen({ onLoginSuccess }) {
             Optimus360
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Plataforma Web & Sincronización Remota
+            Gestión de Negocio y Punto de Venta
           </p>
         </div>
 
@@ -95,7 +95,7 @@ export default function LoginScreen({ onLoginSuccess }) {
             {loading ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Conectando con el servidor...</span>
+                <span>Iniciando sesión...</span>
               </>
             ) : (
               <>
@@ -108,7 +108,7 @@ export default function LoginScreen({ onLoginSuccess }) {
 
         <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-center gap-1.5 text-[11px] text-slate-400 text-center">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-          <span>Conectado a MySQL vía Coolify API</span>
+          <span>Acceso seguro • Optimus360</span>
         </div>
 
       </div>

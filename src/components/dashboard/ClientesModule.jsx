@@ -113,10 +113,10 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
               seenTxIds.add(txId);
               localHistoryList.push({
                 id: txId,
-                date: v.fecha || 'Sincronizado',
-                time: 'MySQL Sync',
+                date: v.fecha || 'Reciente',
+                time: 'Crédito',
                 type: 'fiado',
-                desc: v.productos_resumen ? `Fiado: ${v.productos_resumen}` : 'Venta a crédito sincronizada',
+                desc: v.productos_resumen ? `Fiado: ${v.productos_resumen}` : 'Venta a crédito',
                 amountUsd: pendingV,
                 paymentMethod: '-',
                 balanceAfter: 0,
@@ -142,12 +142,12 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
               localHistoryList.push({
                 id: txId,
                 abonoUuid: a.uuid,
-                date: a.fecha || 'Sincronizado',
-                time: 'MySQL Sync',
+                date: a.fecha || 'Reciente',
+                time: 'Abono',
                 type: 'abono',
-                desc: 'Abono sincronizado en Base de Datos',
+                desc: 'Abono a la cuenta',
                 amountUsd: montoA,
-                paymentMethod: 'Sincronizado (Móvil / Web)',
+                paymentMethod: 'Registrado',
                 balanceAfter: 0,
                 isSyncedFromDb: true
               });
@@ -283,7 +283,7 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
       date: dateStr,
       time: timeStr,
       type: 'abono',
-      desc: abonoNote.trim() || 'Abono a la cuenta (Sincronizado MySQL)',
+      desc: abonoNote.trim() || 'Abono a la cuenta',
       amountUsd: amountInUsd,
       paymentMethod: abonoMethod,
       balanceAfter: newDebt,
@@ -527,7 +527,7 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
       setNewCreditLimit('50');
       setNewInitialDebt('0');
 
-      showToast(`Cliente "${clientAddedName}" guardado en la base de datos.`);
+      showToast(`Cliente "${clientAddedName}" registrado correctamente.`);
       await fetchDbClients();
     } catch (err) {
       setNewClientError(err.message || 'No se pudo guardar el cliente. Intenta nuevamente.');
@@ -718,7 +718,7 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
             onClick={fetchDbClients}
             disabled={loading}
             className="p-2.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-2xl transition-all"
-            title="Recargar clientes desde la base de datos"
+            title="Actualizar lista de clientes"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -853,7 +853,7 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
                   <td colSpan="6" className="py-12 text-center text-slate-400">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-                      <span>Consultando clientes en la base de datos...</span>
+                      <span>Cargando clientes...</span>
                     </div>
                   </td>
                 </tr>
@@ -862,8 +862,8 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
                   <td colSpan="6" className="py-12 text-center text-slate-500">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Users className="w-8 h-8 text-slate-300" />
-                      <p className="font-bold text-slate-700 text-sm">No hay clientes registrados en la base de datos</p>
-                      <p className="text-slate-400 text-xs">Haz clic en "Nuevo Cliente" para agregar a la libreta y base de datos.</p>
+                      <p className="font-bold text-slate-700 text-sm">No hay clientes registrados</p>
+                      <p className="text-slate-400 text-xs">Haz clic en "Nuevo Cliente" para agregar a tu libreta.</p>
                     </div>
                   </td>
                 </tr>
@@ -1580,7 +1580,7 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
                 </div>
                 <div>
                   <h3 className="font-extrabold text-sm text-slate-900">Editar Datos del Cliente</h3>
-                  <p className="text-[11px] text-slate-500">Se sincronizará en la base de datos MySQL</p>
+                  <p className="text-[11px] text-slate-500">Actualiza la información del cliente</p>
                 </div>
               </div>
               <button 

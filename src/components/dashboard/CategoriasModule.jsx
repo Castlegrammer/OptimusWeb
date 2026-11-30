@@ -190,7 +190,7 @@ export default function CategoriasModule() {
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Grupos de productos registrados en la base de datos MySQL
+            Organiza tus productos por grupos y familias
           </p>
         </div>
 
@@ -218,7 +218,7 @@ export default function CategoriasModule() {
       {loading ? (
         <div className="p-12 text-center flex flex-col items-center justify-center gap-3 text-slate-400 text-xs bg-white rounded-3xl border border-slate-200/80">
           <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-          <span>Consultando categorías en la base de datos...</span>
+          <span>Cargando categorías...</span>
         </div>
       ) : categories.length === 0 ? (
         <div className="p-12 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-2 bg-white rounded-3xl border border-slate-200/80">
@@ -283,7 +283,7 @@ export default function CategoriasModule() {
                 </div>
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">Nueva Categoría</h3>
-                  <p className="text-[11px] text-slate-500">Se guardará en la base de datos central</p>
+                  <p className="text-[11px] text-slate-500">Agrupa y ordena tus productos</p>
                 </div>
               </div>
 
@@ -353,7 +353,7 @@ export default function CategoriasModule() {
                 </div>
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">Editar Categoría</h3>
-                  <p className="text-[11px] text-slate-500">Se actualizará en MySQL y en todos sus productos</p>
+                  <p className="text-[11px] text-slate-500">Se actualizará en todos sus productos</p>
                 </div>
               </div>
 

@@ -63,11 +63,11 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       setClientes(clientsData);
 
       if (isManualRefresh) {
-        showToast('Datos financieros sincronizados con MySQL');
+        showToast('Reportes financieros actualizados');
       }
     } catch (err) {
       console.error('Error cargando reportes financieros:', err);
-      showToast('Error al conectar con el servidor', 'error');
+      showToast('No se pudieron cargar los reportes. Intenta nuevamente.', 'error');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -466,7 +466,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
             onClick={() => fetchData(true)}
             disabled={loading || refreshing}
             className="p-2.5 text-slate-600 hover:text-blue-600 bg-white hover:bg-slate-50 border border-slate-200 rounded-2xl transition-all shadow-2xs"
-            title="Sincronizar datos con MySQL"
+            title="Actualizar reportes"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-blue-600' : ''}`} />
           </button>

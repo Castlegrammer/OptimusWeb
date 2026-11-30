@@ -82,7 +82,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         movements.push({
           id: `v-${v.uuid || v.id}`,
           tipo: 'VENTA',
-          subtipo: isFiado ? 'Venta a Crédito (Fiado Sincronizado)' : 'Salida de Inventario / Ingreso en Caja',
+          subtipo: isFiado ? 'Venta a Crédito (Fiado)' : 'Salida de Inventario / Ingreso en Caja',
           fecha: v.fecha || v.created_at || 'Reciente',
           timestamp: new Date(v.fecha || v.created_at || Date.now()).getTime(),
           comprobante: v.id ? `#V-${String(v.id).padStart(4, '0')}` : `#V-${String(v.uuid || '').substring(0, 6)}`,
@@ -123,7 +123,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           movements.push({
             id: `a-${a.uuid || a.id}`,
             tipo: 'ABONO',
-            subtipo: 'Cobro de Libreta (AbonosClientes Sync)',
+            subtipo: 'Cobro de Libreta (Abono)',
             fecha: a.fecha || 'Reciente',
             timestamp: new Date(a.fecha || Date.now()).getTime(),
             comprobante: `#AB-${String(a.uuid || a.id || '').substring(0, 6)}`,
@@ -145,7 +145,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           movements.push({
             id: `p-${p.uuid || p.id}`,
             tipo: 'PAGO PROV',
-            subtipo: 'Pago a Proveedor (PagosAProveedores Sync)',
+            subtipo: 'Pago a Proveedor',
             fecha: p.fecha || 'Reciente',
             timestamp: new Date(p.fecha || Date.now()).getTime(),
             comprobante: `#PG-${String(p.uuid || p.id || '').substring(0, 6)}`,
@@ -268,7 +268,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base font-extrabold text-slate-900">Control de Inventario & Kardex</h2>
-            <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse" title="Conectado a MySQL" />
+            <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
             Monitoreo en tiempo real de existencias, flujo de mercancía, ventas e ingresos (BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
@@ -283,7 +283,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             }}
             disabled={loading || kardexLoading}
             className="p-2.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-2xl transition-all cursor-pointer"
-            title="Recargar inventario y kardex desde MySQL"
+            title="Actualizar inventario y kardex"
           >
             <RefreshCw className={`w-4 h-4 ${(loading || kardexLoading) ? 'animate-spin' : ''}`} />
           </button>
@@ -355,7 +355,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             {loading ? (
               <div className="p-12 text-center flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
                 <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-                <span>Consultando inventario en la base de datos...</span>
+                <span>Cargando inventario...</span>
               </div>
             ) : filteredProducts.length === 0 ? (
               <div className="p-12 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-2">
@@ -552,7 +552,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 {kardexMovements.length}
               </div>
               <div className="text-[11px] text-blue-700 font-medium mt-0.5">
-                Transacciones registradas en BD
+                Movimientos registrados
               </div>
             </div>
 

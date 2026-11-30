@@ -185,13 +185,13 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       setSupplier('');
       setAmount('');
       setPurchaseItems([]);
-      showNotification(`Factura de $${numTotal.toFixed(2)} USD registrada y sincronizada exitosamente.`);
+      showNotification(`Factura de $${numTotal.toFixed(2)} USD registrada exitosamente.`);
       await fetchPurchases();
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('optimus:inventory_updated'));
       }
     } catch (err) {
-      setModalError(err.message || 'No se pudo registrar la compra en la base de datos.');
+      setModalError(err.message || 'No se pudo registrar la compra. Intenta nuevamente.');
     } finally {
       setSaving(false);
     }
@@ -247,10 +247,10 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base font-extrabold text-slate-900">Compras a Proveedores & Reposición</h2>
-            <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" title="Conectado a MySQL" />
+            <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Registro de facturas de mercancía almacenadas en la base de datos central (BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
+            Registro de facturas de mercancía y reposición de inventario (BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
           </p>
         </div>
 
@@ -259,7 +259,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
             onClick={fetchPurchases}
             disabled={loading}
             className="p-2.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-2xl transition-all"
-            title="Recargar compras de MySQL"
+            title="Actualizar compras"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -288,7 +288,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Facturas Registradas</div>
             <div className="text-3xl font-mono font-extrabold text-slate-900 mt-1.5">{purchases.length} compras</div>
-            <div className="text-xs text-slate-500 font-medium mt-1">Guardadas en la base de datos</div>
+            <div className="text-xs text-slate-500 font-medium mt-1">Historial de facturas</div>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
             <ShoppingBag className="w-6 h-6" />
@@ -313,12 +313,12 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         {loading ? (
           <div className="p-12 text-center flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
             <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-            <span>Consultando compras en la base de datos...</span>
+            <span>Cargando compras...</span>
           </div>
         ) : filtered.length === 0 ? (
           <div className="p-12 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-2">
             <ShoppingBag className="w-8 h-8 text-slate-300" />
-            <p className="font-bold text-slate-700 text-sm">No hay compras registradas en la base de datos</p>
+            <p className="font-bold text-slate-700 text-sm">No hay compras registradas</p>
             <p className="text-slate-400">Registra las facturas de tus proveedores para llevar el control contable.</p>
           </div>
         ) : (
@@ -379,7 +379,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                 </div>
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">Registrar Factura de Compra</h3>
-                  <p className="text-[11px] text-slate-500">Se guardará en la base de datos central</p>
+                  <p className="text-[11px] text-slate-500">Agrega una factura de reposición de mercancía</p>
                 </div>
               </div>
 

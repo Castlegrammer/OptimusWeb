@@ -353,7 +353,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         window.dispatchEvent(new CustomEvent('optimus:inventory_updated'));
       }
     } catch (err) {
-      setModalError(err.message || 'No se pudo registrar la venta en la base de datos.');
+      setModalError(err.message || 'No se pudo registrar la venta. Intenta nuevamente.');
     } finally {
       setSaving(false);
     }
@@ -378,7 +378,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Registro transaccional en tiempo real con MySQL y descuento automático de stock (BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
+            Registro de ventas con descuento automático de inventario (BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
           </p>
         </div>
 
@@ -435,13 +435,13 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         {loading ? (
           <div className="p-12 text-center flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
             <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-            <span>Consultando ventas en la base de datos...</span>
+            <span>Cargando ventas...</span>
           </div>
         ) : filtered.length === 0 ? (
           <div className="p-12 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-2">
             <Receipt className="w-8 h-8 text-slate-300" />
             <p className="font-bold text-slate-700 text-sm">No hay ventas registradas aún</p>
-            <p className="text-slate-400">Registra una venta desde la Web o sincroniza las ventas realizadas en tu app móvil.</p>
+            <p className="text-slate-400">Haz clic en "Registrar Venta" para crear tu primera factura.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -651,10 +651,10 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-slate-700 font-bold flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Cliente (de tu Base de Datos):</span>
+                    <span>Cliente:</span>
                   </label>
                   <span className="text-[10px] text-slate-400 font-medium">
-                    {availableClients.length} clientes en tu BD
+                    {availableClients.length} clientes disponibles
                   </span>
                 </div>
                 <select
@@ -684,7 +684,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                     <span>Seleccionar Producto a Vender:</span>
                   </label>
                   <span className="text-[10px] text-slate-500 font-medium">
-                    {availableProducts.length} productos en BD
+                    {availableProducts.length} productos disponibles
                   </span>
                 </div>
 

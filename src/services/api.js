@@ -33,7 +33,7 @@ function formatFriendlyError(rawError, status = null) {
   const text = (typeof rawError === 'string' ? rawError : rawError?.message || '').toLowerCase();
 
   if (text.includes('failed to fetch') || text.includes('networkerror') || text.includes('load failed')) {
-    return 'No se pudo conectar con el servidor central. Verifica tu conexión a internet o intenta nuevamente.';
+    return 'No se pudo establecer conexión. Verifica tu internet e intenta nuevamente.';
   }
 
   if (status === 401 || text.includes('jwt') || text.includes('token') || text.includes('no autorizado') || text.includes('unauthorized')) {
@@ -45,7 +45,7 @@ function formatFriendlyError(rawError, status = null) {
   }
 
   if (text.includes('unknown column') && text.includes('fecha_creacion')) {
-    return 'El sistema actualizó automáticamente la estructura de fecha. Por favor vuelve a intentar guardar.';
+    return 'Por favor, intenta guardar nuevamente.';
   }
 
   if (text.includes('er_dup_entry') || text.includes('duplicate entry')) {
@@ -55,7 +55,7 @@ function formatFriendlyError(rawError, status = null) {
     if (text.includes('codigo') || text.includes('barcode')) {
       return 'Ya existe un producto con este código de barras.';
     }
-    return 'Ya existe un registro con estos mismos datos en la base de datos.';
+    return 'Ya existe un registro con estos mismos datos.';
   }
 
   if (text.includes('er_bad_field_error') || text.includes('unknown column') || text.includes('discrepancia en las columnas')) {
@@ -63,14 +63,14 @@ function formatFriendlyError(rawError, status = null) {
   }
 
   if (status === 404) {
-    return 'El registro solicitado no fue encontrado en el servidor.';
+    return 'No se encontró el registro solicitado.';
   }
 
   if (status >= 500) {
     if (rawError?.message && !rawError.message.includes('500') && !rawError.message.includes('Internal Server Error')) {
       return rawError.message;
     }
-    return 'Ocurrió un error en el servidor central. Por favor, intenta nuevamente en unos momentos.';
+    return 'Ocurrió un inconveniente temporal. Por favor, intenta nuevamente en unos momentos.';
   }
 
   return rawError?.message || 'Ocurrió un inconveniente al procesar la solicitud.';

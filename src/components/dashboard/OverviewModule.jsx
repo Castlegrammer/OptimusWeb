@@ -49,10 +49,10 @@ export default function OverviewModule({ onNavigate, bcvRate = 884.75 }) {
     {
       title: 'Ventas Registradas',
       usd: `${counts.ventas} ventas`,
-      ves: 'En base de datos',
+      ves: 'Total acumulado',
       change: 'En tiempo real',
       positive: true,
-      sub: 'Ventas sincronizadas móvil + web',
+      sub: 'Historial de ventas al día',
       icon: ShoppingCart,
       color: 'emerald',
       gradient: 'from-emerald-500/10 via-white to-white',
@@ -67,7 +67,7 @@ export default function OverviewModule({ onNavigate, bcvRate = 884.75 }) {
       ves: 'Disponibles',
       change: 'Activos',
       positive: true,
-      sub: 'Gestionables en Android y Web',
+      sub: 'Catálogo actualizado',
       icon: Package,
       color: 'blue',
       gradient: 'from-blue-500/10 via-white to-white',
@@ -92,12 +92,12 @@ export default function OverviewModule({ onNavigate, bcvRate = 884.75 }) {
       action: () => onNavigate('clientes'),
     },
     {
-      title: 'Servidor MySQL',
-      usd: 'Online (Cloud)',
-      ves: lastSync ? `Última sync: ${new Date(lastSync.created_at).toLocaleTimeString()}` : 'Listo para sincronizar',
-      change: 'Conectado',
+      title: 'Estado del Sistema',
+      usd: 'En línea',
+      ves: lastSync ? `Actualizado: ${new Date(lastSync.created_at).toLocaleTimeString()}` : 'Todo al día',
+      change: 'Activo',
       positive: true,
-      sub: 'API REST Coolify activa',
+      sub: 'Operando con normalidad',
       icon: CheckCircle2,
       color: 'emerald',
       gradient: 'from-emerald-500/10 via-white to-white',
@@ -156,7 +156,7 @@ export default function OverviewModule({ onNavigate, bcvRate = 884.75 }) {
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900">Ventas Recientes Registradas</h3>
-            <p className="text-xs text-slate-500">Transacciones almacenadas en la base de datos central</p>
+            <p className="text-xs text-slate-500">Últimas ventas realizadas en tu negocio</p>
           </div>
           <button
             onClick={() => onNavigate('ventas')}
@@ -175,7 +175,7 @@ export default function OverviewModule({ onNavigate, bcvRate = 884.75 }) {
           <div className="p-8 text-center text-slate-400 text-xs">
             <ShoppingCart className="w-8 h-8 text-slate-200 mx-auto mb-2" />
             <p className="font-semibold text-slate-600">Aún no hay ventas registradas</p>
-            <p className="text-[11px]">Las ventas registradas en la app Android o en la Web aparecerán aquí en vivo.</p>
+            <p className="text-[11px]">Las ventas que registres aparecerán aquí automáticamente.</p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
