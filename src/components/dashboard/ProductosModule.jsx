@@ -3,6 +3,7 @@ import { Package, Plus, Search, QrCode, X, Trash2, Edit2, RefreshCw, Loader2, Ca
 import api from '../../services/api';
 import BarcodeScannerModal from '../common/BarcodeScannerModal';
 import ConfirmModal from '../common/ConfirmModal';
+import ProductQrModal, { generateAutoProductCode } from './ProductQrModal';
 
 export default function ProductosModule({ bcvRate = 884.75 }) {
   const [products, setProducts] = useState([]);
@@ -15,6 +16,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
   // Modales
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
+  const [qrModalState, setQrModalState] = useState(null); // { product, isNew } | null
   const [scannerTarget, setScannerTarget] = useState(null); // 'newSku' | 'editSku' | 'search' | null
   const [modalError, setModalError] = useState('');
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
@@ -128,9 +130,10 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       const selectedCat = newCategory || (categories.length > 0 ? categories[0].nombre : 'General');
       const matchedCatObj = categories.find(c => (c.nombre || '').toLowerCase() === selectedCat.toLowerCase());
       const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === newSupplier.trim().toLowerCase());
-      const skuText = newSku.trim() ? `SKU: ${newSku.trim()}` : '';
+      const resolvedSku = newSku.trim() || generateAutoProductCode();
+      const skuText = `SKU: ${resolvedSku}`;
 
-      await api.productos.create({
+      const createPayload = {
         nombre: newName.trim(),
         descripcion: skuText,
         categoria: selectedCat,
@@ -141,7 +144,19 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         precio: parseFloat(newPrice) || 0,
         cantidad: parseFloat(newStock) || 0,
         unidad: 'Unidad'
-      });
+      };
+
+      const createdRes = await api.productos.create(createPayload);
+      const createdObj = createdRes?.data || createdRes?.producto || createdRes || {};
+      const savedProduct = {
+        ...createPayload,
+        ...createdObj,
+        nombre: createPayload.nombre,
+        descripcion: createPayload.descripcion,
+        categoria: createPayload.categoria,
+        precio: createPayload.precio,
+        codigo: resolvedSku,
+      };
 
       const prodName = newName.trim();
       setShowAddModal(false);
@@ -152,7 +167,8 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       setNewCost('');
       setNewPrice('');
       setNewStock('');
-      showNotification(`Producto "${prodName}" registrado exitosamente.`);
+      showNotification(`Producto "${prodName}" registrado y QR generado.`);
+      setQrModalState({ product: savedProduct, isNew: true });
       window.dispatchEvent(new Event('optimus:inventory_updated'));
       window.dispatchEvent(new Event('optimus:data_updated'));
       await fetchProducts();
@@ -408,15 +424,22 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                       <td className="py-3.5 px-5 text-right">
                         <div className="flex items-center justify-end gap-1">
                           <button
+                            onClick={() => setQrModalState({ product: item, isNew: false })}
+                            className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+                            title="Ver / Descargar QR"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                          </button>
+                          <button
                             onClick={() => handleStartEdit(item)}
-                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
                             title="Editar producto"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => handleDeleteProduct(itemUuid, item.nombre)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                             title="Eliminar producto"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -493,7 +516,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   <div className="relative flex-1">
                     <input
                       type="text"
-                      placeholder="Ej. 7591234567890 o escanea aquí"
+                      placeholder="Escanea o déjalo vacío para generar QR automático"
                       value={newSku}
                       onChange={(e) => setNewSku(e.target.value)}
                       onKeyDown={(e) => {
@@ -690,7 +713,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   <div className="relative flex-1">
                     <input
                       type="text"
-                      placeholder="Ej. 7591234567890 o escanea aquí"
+                      placeholder="Escanea o déjalo vacío para generar QR automático"
                       value={editSku}
                       onChange={(e) => setEditSku(e.target.value)}
                       onKeyDown={(e) => {
@@ -869,6 +892,14 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         loading={deleting}
         onConfirm={confirmDeleteProduct}
         onCancel={() => !deleting && setDeleteTarget(null)}
+      />
+
+      {/* Modal de Código QR del Producto (auto-generado al guardar y disponible en cada fila) */}
+      <ProductQrModal
+        product={qrModalState?.product || null}
+        isNew={Boolean(qrModalState?.isNew)}
+        bcvRate={bcvRate}
+        onClose={() => setQrModalState(null)}
       />
 
     </div>
