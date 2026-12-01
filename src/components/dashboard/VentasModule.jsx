@@ -18,9 +18,13 @@ import {
   Eye,
   Calendar,
   Layers,
-  ArrowRight
+  ArrowRight,
+  QrCode,
+  Camera
 } from 'lucide-react';
 import api from '../../services/api';
+import BarcodeScannerModal from '../common/BarcodeScannerModal';
+import { extractProductCode } from './ProductQrModal';
 import {
   PAYMENT_METHODS,
   DEFAULT_PAYMENT_METHOD,
@@ -40,6 +44,8 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   
   // Modales
   const [showNewSaleModal, setShowNewSaleModal] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [quickScanCode, setQuickScanCode] = useState('');
   const [viewingSale, setViewingSale] = useState(null);
   const [modalError, setModalError] = useState('');
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
@@ -116,6 +122,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     setSelectedProductCustom('');
     setItemQuantity('1');
     setItemPrice('');
+    setQuickScanCode('');
     setIsCreditSale(false);
     setInitialPaidAmount('');
     if (!newClient) setNewClient('Consumidor Final');
@@ -230,6 +237,98 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
   const handleRemoveItem = (itemId) => {
     setSaleItems(prev => prev.filter(i => i.id !== itemId));
+  };
+
+  // Buscar producto por QR / Código de barras / SKU y cargarlo directo al ticket con su precio
+  const handleProductCodeScanned = (rawCode) => {
+    const clean = String(rawCode || '').trim();
+    if (!clean) return;
+    const normalized = clean.toLowerCase();
+
+    const matched = availableProducts.find((p) => {
+      const extracted = extractProductCode(p).toLowerCase();
+      const uuid = String(p.uuid || '').toLowerCase();
+      const idStr = String(p.id || '').toLowerCase();
+      const codigo = String(p.codigo || p.sku || '').toLowerCase();
+      const desc = String(p.descripcion || '').toLowerCase();
+      return (
+        extracted === normalized ||
+        codigo === normalized ||
+        uuid === normalized ||
+        idStr === normalized ||
+        (desc && desc.includes(normalized))
+      );
+    });
+
+    setShowQrScanner(false);
+    setQuickScanCode('');
+
+    if (!matched) {
+      const msg = `No se encontró ningún producto con el código "${clean}".`;
+      if (showNewSaleModal) {
+        setModalError(msg);
+      } else {
+        showNotification(msg, 'error');
+      }
+      return;
+    }
+
+    const prodPrice = Number(matched.precio) || 0;
+    const prodUuid = matched.uuid || null;
+    const prodId = matched.id || null;
+    const prodStock = Number(matched.cantidad) || 0;
+
+    // Abrir el modal de venta automáticamente si se escaneó desde la barra superior
+    if (!showNewSaleModal) {
+      setModalError('');
+      setNewClient((prev) => prev || 'Consumidor Final');
+      setPaymentMethod(DEFAULT_PAYMENT_METHOD);
+      setIsCreditSale(false);
+      setInitialPaidAmount('');
+      setShowNewSaleModal(true);
+    }
+
+    setSaleItems((prev) => {
+      const existingIndex = prev.findIndex(
+        (item) =>
+          (prodUuid && item.producto_uuid === prodUuid) ||
+          (prodId && String(item.producto_id) === String(prodId))
+      );
+
+      if (existingIndex >= 0) {
+        const updated = [...prev];
+        const nextQty = (Number(updated[existingIndex].cantidad) || 0) + 1;
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          cantidad: nextQty,
+          total: nextQty * updated[existingIndex].precio,
+        };
+        return updated;
+      }
+
+      return [
+        ...prev,
+        {
+          id: Date.now() + Math.random(),
+          producto_uuid: prodUuid,
+          producto_id: prodId,
+          producto: matched.nombre,
+          cantidad: 1,
+          precio: prodPrice,
+          total: prodPrice,
+          stock_actual: prodStock,
+        },
+      ];
+    });
+
+    setModalError('');
+    const priceBs = (prodPrice * bcvRate).toLocaleString('es-VE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    showNotification(
+      `Escaneado: ${matched.nombre} — $${prodPrice.toFixed(2)} (Bs. ${priceBs}) agregado al ticket.`
+    );
   };
 
   // Calcular total de la venta actual
@@ -434,6 +533,19 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
             title="Recargar ventas e inventario"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              fetchAvailableProducts();
+              setShowQrScanner(true);
+            }}
+            className="px-3.5 py-2.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 hover:border-indigo-400 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs cursor-pointer"
+            title="Escanear QR de producto para vender rápido"
+          >
+            <QrCode className="w-4 h-4 text-indigo-600" />
+            <span className="hidden sm:inline">Escanear QR</span>
           </button>
 
           <button
@@ -722,6 +834,35 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   <span className="text-[10px] text-slate-500 font-medium">
                     {availableProducts.length} productos disponibles
                   </span>
+                </div>
+
+                {/* Escaneo rápido de QR / Código de barras (Lector USB o Cámara) */}
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <QrCode className="w-3.5 h-3.5 text-indigo-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={quickScanCode}
+                      onChange={(e) => setQuickScanCode(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleProductCodeScanned(quickScanCode);
+                        }
+                      }}
+                      placeholder="Escanea QR/SKU (lector USB) y presiona Enter..."
+                      className="w-full bg-white border border-indigo-200 rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowQrScanner(true)}
+                    className="px-3 py-2 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-sm shadow-indigo-500/20 transition-all shrink-0 cursor-pointer text-xs"
+                    title="Abrir cámara para escanear QR del producto"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Escanear QR</span>
+                  </button>
                 </div>
 
                 {/* Select de Productos de BD */}
@@ -1019,6 +1160,14 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
           </div>
         </div>
       )}
+
+      {/* Modal Escáner de QR / Código de Barras para Caja POS */}
+      <BarcodeScannerModal
+        isOpen={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        onScan={handleProductCodeScanned}
+        title="Escanear QR / Código del Producto"
+      />
 
       {/* Toast Notification */}
       {toast && (
