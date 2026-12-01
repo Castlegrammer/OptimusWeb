@@ -11,7 +11,9 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentUser, setCurrentUser] = useState(() => api.auth.getUser());
   const [forcedExpired, setForcedExpired] = useState(false);
-  const [showRenewalView, setShowRenewalView] = useState(false);
+  const [showRenewalView, setShowRenewalView] = useState(
+    () => window.location.pathname.replace(/\/+$/, '') === '/suscripcion'
+  );
   const [paymentReturnNotice, setPaymentReturnNotice] = useState(null);
   const [clockTick, setClockTick] = useState(0);
 
@@ -143,6 +145,30 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [isAuthenticated]);
 
+  // Sincronizar vista /suscripcion con botón Atrás/Adelante del navegador
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname.replace(/\/+$/, '');
+      setShowRenewalView(path === '/suscripcion');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openRenewalView = useCallback(() => {
+    if (window.location.pathname !== '/suscripcion') {
+      window.history.pushState({}, '', '/suscripcion');
+    }
+    setShowRenewalView(true);
+  }, []);
+
+  const closeRenewalView = useCallback(() => {
+    if (window.location.pathname === '/suscripcion') {
+      window.history.pushState({}, '', '/');
+    }
+    setShowRenewalView(false);
+  }, []);
+
   const subscription = useMemo(
     () => evaluateSubscription(currentUser, forcedExpired),
     [currentUser, forcedExpired, clockTick]
@@ -155,6 +181,9 @@ export default function App() {
     setForcedExpired(false);
     setShowRenewalView(false);
     setPaymentReturnNotice(null);
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
   };
 
   const handleLoginSuccess = async (user) => {
@@ -205,7 +234,7 @@ export default function App() {
         subscription={subscription}
         onLogout={handleLogout}
         onRefreshSubscription={refreshSubscriptionStatus}
-        onReturnToDashboard={subscription.isExpired ? null : () => setShowRenewalView(false)}
+        onReturnToDashboard={subscription.isExpired ? null : closeRenewalView}
         paymentReturnNotice={paymentReturnNotice}
       />
     );
@@ -215,7 +244,7 @@ export default function App() {
     <DashboardLayout
       user={currentUser}
       subscription={subscription}
-      onOpenSubscription={() => setShowRenewalView(true)}
+      onOpenSubscription={openRenewalView}
       onUpdateUser={(updated) => setCurrentUser(updated)}
       onLogout={handleLogout}
     />

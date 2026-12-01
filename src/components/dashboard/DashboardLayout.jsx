@@ -14,6 +14,25 @@ import UserProfileDropdown from './UserProfileDropdown';
 import { Menu, Calculator, Clock, CreditCard } from 'lucide-react';
 import { formatSubscriptionDate } from '../../utils/subscription';
 
+const VALID_MODULES = new Set([
+  'inicio',
+  'ventas',
+  'compras',
+  'productos',
+  'categorias',
+  'inventario',
+  'reportes',
+  'clientes',
+  'proveedores',
+]);
+
+function getModuleFromPath() {
+  if (typeof window === 'undefined') return 'inicio';
+  const slug = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (VALID_MODULES.has(slug)) return slug;
+  return 'inicio';
+}
+
 export default function DashboardLayout({
   user,
   subscription,
@@ -21,9 +40,26 @@ export default function DashboardLayout({
   onUpdateUser,
   onLogout,
 }) {
-  const [currentModule, setCurrentModule] = useState('inicio');
+  const [currentModule, setCurrentModuleState] = useState(() => getModuleFromPath());
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
+
+  const setCurrentModule = (nextModule) => {
+    const target = VALID_MODULES.has(nextModule) ? nextModule : 'inicio';
+    setCurrentModuleState(target);
+    const nextPath = target === 'inicio' ? '/' : `/${target}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+  };
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setCurrentModuleState(getModuleFromPath());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // Tasas en vivo compartidas en todo el sistema
   const [rates, setRates] = useState({
