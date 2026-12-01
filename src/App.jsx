@@ -6,14 +6,18 @@ import api, { SUBSCRIPTION_EXPIRED_EVENT } from './services/api';
 import { evaluateSubscription } from './utils/subscription';
 import { Loader2 } from 'lucide-react';
 
+function isRenewalHash() {
+  if (typeof window === 'undefined') return false;
+  const hashSlug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+  return hashSlug === 'suscripcion';
+}
+
 export default function App() {
   const [isChecking, setIsChecking] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentUser, setCurrentUser] = useState(() => api.auth.getUser());
   const [forcedExpired, setForcedExpired] = useState(false);
-  const [showRenewalView, setShowRenewalView] = useState(
-    () => window.location.pathname.replace(/\/+$/, '') === '/suscripcion'
-  );
+  const [showRenewalView, setShowRenewalView] = useState(() => isRenewalHash());
   const [paymentReturnNotice, setPaymentReturnNotice] = useState(null);
   const [clockTick, setClockTick] = useState(0);
 
@@ -145,26 +149,25 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [isAuthenticated]);
 
-  // Sincronizar vista /suscripcion con botón Atrás/Adelante del navegador
+  // Sincronizar vista #/suscripcion con botón Atrás/Adelante del navegador (sin 404 en recargas)
   useEffect(() => {
-    const handlePopState = () => {
-      const path = window.location.pathname.replace(/\/+$/, '');
-      setShowRenewalView(path === '/suscripcion');
+    const handleHashChange = () => {
+      setShowRenewalView(isRenewalHash());
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   const openRenewalView = useCallback(() => {
-    if (window.location.pathname !== '/suscripcion') {
-      window.history.pushState({}, '', '/suscripcion');
+    if (!isRenewalHash()) {
+      window.location.hash = '#/suscripcion';
     }
     setShowRenewalView(true);
   }, []);
 
   const closeRenewalView = useCallback(() => {
-    if (window.location.pathname === '/suscripcion') {
-      window.history.pushState({}, '', '/');
+    if (isRenewalHash()) {
+      window.location.hash = '#/inicio';
     }
     setShowRenewalView(false);
   }, []);
@@ -181,8 +184,8 @@ export default function App() {
     setForcedExpired(false);
     setShowRenewalView(false);
     setPaymentReturnNotice(null);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState({}, '', '/');
+    if (window.location.hash) {
+      window.history.replaceState({}, '', window.location.pathname);
     }
   };
 

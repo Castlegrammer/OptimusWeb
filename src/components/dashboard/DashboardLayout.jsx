@@ -26,9 +26,9 @@ const VALID_MODULES = new Set([
   'proveedores',
 ]);
 
-function getModuleFromPath() {
+function getModuleFromHash() {
   if (typeof window === 'undefined') return 'inicio';
-  const slug = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  const slug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
   if (VALID_MODULES.has(slug)) return slug;
   return 'inicio';
 }
@@ -40,25 +40,30 @@ export default function DashboardLayout({
   onUpdateUser,
   onLogout,
 }) {
-  const [currentModule, setCurrentModuleState] = useState(() => getModuleFromPath());
+  const [currentModule, setCurrentModuleState] = useState(() => getModuleFromHash());
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
 
   const setCurrentModule = (nextModule) => {
     const target = VALID_MODULES.has(nextModule) ? nextModule : 'inicio';
     setCurrentModuleState(target);
-    const nextPath = target === 'inicio' ? '/' : `/${target}`;
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
+    const nextHash = `#/${target}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
     }
   };
 
   useEffect(() => {
-    const handlePopState = () => {
-      setCurrentModuleState(getModuleFromPath());
+    const handleHashChange = () => {
+      const slug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+      if (VALID_MODULES.has(slug)) {
+        setCurrentModuleState(slug);
+      } else if (!slug) {
+        setCurrentModuleState('inicio');
+      }
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   // Tasas en vivo compartidas en todo el sistema
