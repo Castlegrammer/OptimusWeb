@@ -1,8 +1,12 @@
 // Servicio API Central para Optimus360 Web App
+import { syncServerClock } from '../utils/subscription';
+import { validateCheckoutUrl } from '../utils/securityGuard';
+
 const BASE_URL = import.meta.env.VITE_API_URL || 'https://api.52.202.150.69.sslip.io/api/v1';
 
 const TOKEN_KEY = 'optimus360_auth_token';
 const USER_KEY = 'optimus360_user_info';
+export const SUBSCRIPTION_EXPIRED_EVENT = 'optimus360:subscription-expired';
 
 function decodeJwtPayload(token) {
   try {
@@ -38,6 +42,10 @@ function formatFriendlyError(rawError, status = null) {
 
   if (status === 401 || text.includes('jwt') || text.includes('token') || text.includes('no autorizado') || text.includes('unauthorized')) {
     return 'Tu sesión ha vencido o no es válida. Por favor, inicia sesión nuevamente.';
+  }
+
+  if (status === 402) {
+    return 'Tu suscripción ha vencido. Renueva tu plan para continuar operando.';
   }
 
   if (status === 403) {
@@ -99,11 +107,20 @@ async function request(endpoint, options = {}) {
 
   try {
     const response = await fetch(url, config);
+    const serverDateHeader = response.headers?.get?.('date');
+    if (serverDateHeader) {
+      syncServerClock(serverDateHeader);
+    }
+
     let data;
     try {
       data = await response.json();
     } catch (parseErr) {
       data = null;
+    }
+
+    if (data?.server_time || data?.serverTime) {
+      syncServerClock(data.server_time || data.serverTime);
     }
 
     if (!response.ok) {
@@ -112,11 +129,32 @@ async function request(endpoint, options = {}) {
         localStorage.removeItem(TOKEN_KEY);
         localStorage.removeItem(USER_KEY);
       }
+
       const rawMessage = data?.message || data?.error || `Error ${response.status}: ${response.statusText}`;
+      const errorCode = String(data?.code || data?.error_code || '').toUpperCase();
+      const lowerMsg = String(rawMessage).toLowerCase();
+      const isSubExpired =
+        response.status === 402 ||
+        errorCode === 'SUBSCRIPTION_EXPIRED' ||
+        (response.status === 403 &&
+          (lowerMsg.includes('suscripci') ||
+            lowerMsg.includes('licencia vencid') ||
+            lowerMsg.includes('plan vencid') ||
+            lowerMsg.includes('subscription expired')));
+
+      if (isSubExpired && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent(SUBSCRIPTION_EXPIRED_EVENT, {
+            detail: { message: rawMessage, data },
+          })
+        );
+      }
+
       const friendlyMessage = formatFriendlyError({ message: rawMessage }, response.status);
       const err = new Error(friendlyMessage);
       err.status = response.status;
       err.raw = data;
+      err.isSubscriptionExpired = isSubExpired;
       throw err;
     }
 
@@ -750,6 +788,81 @@ export const api = {
         fecha: pagoFecha,
         monto: Number(monto) || 0,
       };
+    },
+  },
+
+  // Suscripción y Pasarelas de Pago (Hosted Checkout Seguro: PayPal / Tarjeta y Binance Pay)
+  subscription: {
+    async getStatus() {
+      try {
+        const res = await request('/subscription/status');
+        return res?.subscription || res?.suscripcion || res?.data || res;
+      } catch (err) {
+        // Si el endpoint aún no existe en el backend, devolver null para usar cálculo por perfil
+        if (err.status === 404 || err.status === 501) {
+          return null;
+        }
+        return null;
+      }
+    },
+
+    async createCheckoutSession({ provider, planId }) {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      try {
+        const res = await request('/subscription/checkout', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider,
+            plan_id: planId,
+            return_url: `${origin}/?payment_status=success&provider=${encodeURIComponent(provider)}`,
+            cancel_url: `${origin}/?payment_status=cancelled&provider=${encodeURIComponent(provider)}`,
+          }),
+        });
+
+        const checkoutUrl =
+          res?.checkout_url ||
+          res?.checkoutUrl ||
+          res?.url ||
+          res?.data?.checkout_url ||
+          res?.data?.url ||
+          null;
+
+        if (!checkoutUrl) {
+          return {
+            configured: false,
+            reason: 'El enlace de pago para esta pasarela aún no está activado en el servidor.',
+          };
+        }
+
+        const validation = validateCheckoutUrl(checkoutUrl, provider);
+        if (!validation.valid) {
+          throw new Error(`Bloqueo de seguridad: ${validation.reason}`);
+        }
+
+        return {
+          configured: true,
+          checkoutUrl: validation.safeUrl,
+          host: validation.host,
+          sessionId: res?.session_id || res?.sessionId || res?.data?.session_id || null,
+        };
+      } catch (err) {
+        if (err.status === 404 || err.status === 501) {
+          return {
+            configured: false,
+            reason: 'Pasarela lista en interfaz. Falta conectar el enlace/endpoint de cobro en el backend.',
+          };
+        }
+        throw err;
+      }
+    },
+
+    async verifyPayment(sessionId) {
+      if (!sessionId) return null;
+      try {
+        return await request(`/subscription/verify?session_id=${encodeURIComponent(sessionId)}`);
+      } catch {
+        return null;
+      }
     },
   },
 };

@@ -11,9 +11,16 @@ import ClientesModule from './ClientesModule';
 import ProveedoresModule from './ProveedoresModule';
 import ChangeCalculatorModal from './ChangeCalculatorModal';
 import UserProfileDropdown from './UserProfileDropdown';
-import { Menu, Calculator } from 'lucide-react';
+import { Menu, Calculator, Clock, CreditCard } from 'lucide-react';
+import { formatSubscriptionDate } from '../../utils/subscription';
 
-export default function DashboardLayout({ user, onUpdateUser, onLogout }) {
+export default function DashboardLayout({
+  user,
+  subscription,
+  onOpenSubscription,
+  onUpdateUser,
+  onLogout,
+}) {
   const [currentModule, setCurrentModule] = useState('inicio');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
@@ -137,11 +144,41 @@ export default function DashboardLayout({ user, onUpdateUser, onLogout }) {
             {/* Único punto de acceso al Usuario, Ajustes de Perfil y Cerrar Sesión */}
             <UserProfileDropdown
               user={user}
+              subscription={subscription}
+              onOpenSubscription={onOpenSubscription}
               onUpdateUser={onUpdateUser}
               onLogout={onLogout}
             />
           </div>
         </header>
+
+        {/* Aviso preventivo cuando la suscripción está por vencer (<= 5 días) */}
+        {subscription?.isExpiringSoon && (
+          <div className="bg-amber-50 border-b border-amber-200/90 px-4 sm:px-8 py-2.5">
+            <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-900 font-semibold">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Tu suscripción ({subscription.planType}) vence{' '}
+                  {subscription.daysRemaining <= 1
+                    ? 'hoy'
+                    : `en ${subscription.daysRemaining} días`}{' '}
+                  ({formatSubscriptionDate(subscription.expiresAt)}).
+                </span>
+              </div>
+              {onOpenSubscription && (
+                <button
+                  type="button"
+                  onClick={onOpenSubscription}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition-colors shrink-0 cursor-pointer"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Renovar con tarjeta / Binance</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Dynamic Module Rendering */}
         <main className="p-4 sm:p-8 flex-1 max-w-7xl w-full mx-auto">

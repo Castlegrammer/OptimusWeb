@@ -11,9 +11,11 @@ import {
   Loader2, 
   ShieldCheck, 
   Sparkles,
-  DollarSign
+  DollarSign,
+  CreditCard
 } from 'lucide-react';
 import api from '../../services/api';
+import { formatSubscriptionDate } from '../../utils/subscription';
 
 const AVAILABLE_CURRENCIES = [
   { code: 'USD', symbol: '$', name: 'Dólar Estadounidense (USD $)' },
@@ -22,7 +24,13 @@ const AVAILABLE_CURRENCIES = [
   { code: 'COP', symbol: 'COP$', name: 'Pesos Colombianos (COP)' },
 ];
 
-export default function UserProfileDropdown({ user, onUpdateUser, onLogout }) {
+export default function UserProfileDropdown({
+  user,
+  subscription,
+  onOpenSubscription,
+  onUpdateUser,
+  onLogout,
+}) {
   const [isOpen, setIsOpen] = useState(false);
   const [showEditName, setShowEditName] = useState(false);
   const [showEditCurrency, setShowEditCurrency] = useState(false);
@@ -193,6 +201,28 @@ export default function UserProfileDropdown({ user, onUpdateUser, onLogout }) {
                 {currentCurrency} ({AVAILABLE_CURRENCIES.find(c => c.code === currentCurrency)?.symbol || '$'})
               </span>
             </div>
+
+            {/* Estado de suscripción */}
+            {subscription && (
+              <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                <span className="text-slate-500 font-medium">Suscripción:</span>
+                <span
+                  className={`font-bold px-2 py-0.5 rounded-lg border ${
+                    subscription.isExpiringSoon
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : subscription.isExpired
+                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  }`}
+                >
+                  {subscription.isLifetime
+                    ? 'Ilimitada'
+                    : subscription.expiresAt
+                      ? `Hasta ${formatSubscriptionDate(subscription.expiresAt)}`
+                      : subscription.planType}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Mensajes de notificación */}
@@ -313,6 +343,20 @@ export default function UserProfileDropdown({ user, onUpdateUser, onLogout }) {
               <Coins className="w-4 h-4 text-emerald-600" />
               <span>Cambiar Moneda</span>
             </button>
+
+            {/* Opción 3: Suscripción y Pagos */}
+            {onOpenSubscription && (
+              <button
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenSubscription();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-slate-700 hover:text-indigo-700 hover:bg-indigo-50/80 rounded-xl transition-colors cursor-pointer"
+              >
+                <CreditCard className="w-4 h-4 text-indigo-600" />
+                <span>Suscripción y Pagos</span>
+              </button>
+            )}
           </div>
 
           {/* Opción 3: Cerrar Sesión (Única en el sistema) */}

@@ -1,21 +1,80 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import DashboardLayout from './components/dashboard/DashboardLayout';
 import LoginScreen from './components/LoginScreen';
-import api from './services/api';
+import SubscriptionExpiredScreen from './components/SubscriptionExpiredScreen';
+import api, { SUBSCRIPTION_EXPIRED_EVENT } from './services/api';
+import { evaluateSubscription } from './utils/subscription';
 import { Loader2 } from 'lucide-react';
 
 export default function App() {
   const [isChecking, setIsChecking] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentUser, setCurrentUser] = useState(() => api.auth.getUser());
+  const [forcedExpired, setForcedExpired] = useState(false);
+  const [showRenewalView, setShowRenewalView] = useState(false);
+  const [paymentReturnNotice, setPaymentReturnNotice] = useState(null);
+  const [clockTick, setClockTick] = useState(0);
+
+  const mergeSubscriptionData = useCallback((user, subStatus) => {
+    if (!user) return null;
+    if (!subStatus || typeof subStatus !== 'object') return user;
+    return {
+      ...user,
+      suscripcion: {
+        ...(user.suscripcion || {}),
+        ...subStatus,
+      },
+    };
+  }, []);
+
+  const refreshSubscriptionStatus = useCallback(async () => {
+    const [freshUser, subStatus] = await Promise.all([
+      api.auth.verifySession(),
+      api.subscription.getStatus(),
+    ]);
+    const baseUser = freshUser || api.auth.getUser();
+    const mergedUser = mergeSubscriptionData(baseUser, subStatus);
+    if (mergedUser) {
+      api.auth.setUser(mergedUser);
+      setCurrentUser(mergedUser);
+    }
+    const evaluated = evaluateSubscription(mergedUser, false);
+    if (!evaluated.isExpired) {
+      setForcedExpired(false);
+      setShowRenewalView(false);
+    }
+    return evaluated;
+  }, [mergeSubscriptionData]);
 
   useEffect(() => {
     async function checkAuth() {
       try {
         const params = new URLSearchParams(window.location.search);
         const urlToken = params.get('token');
+        const paymentStatus = params.get('payment_status');
+        const sessionId = params.get('session_id');
+
         if (urlToken) {
           localStorage.setItem('optimus360_auth_token', urlToken);
+        }
+
+        if (paymentStatus) {
+          if (paymentStatus === 'success') {
+            setPaymentReturnNotice({
+              type: 'success',
+              title: 'Pago recibido',
+              text: 'Estamos verificando la acreditación de tu suscripción con la pasarela.',
+            });
+          } else if (paymentStatus === 'cancelled') {
+            setPaymentReturnNotice({
+              type: 'warning',
+              title: 'Pago cancelado',
+              text: 'No se realizó ningún cargo. Puedes intentarlo nuevamente cuando desees.',
+            });
+          }
+        }
+
+        if (urlToken || paymentStatus || sessionId) {
           window.history.replaceState({}, document.title, window.location.pathname);
         }
 
@@ -33,12 +92,21 @@ export default function App() {
           setCurrentUser(cachedUser);
         }
 
-        // Validar token y usuario directamente con la base de datos a través de la API
-        const user = await api.auth.verifySession();
-        if (user) {
-          setCurrentUser(user);
-          setIsAuthenticated(true);
-        } else if (cachedUser) {
+        // Si regresamos de un Hosted Checkout con session_id, verificar pago primero
+        if (sessionId) {
+          await api.subscription.verifyPayment(sessionId);
+        }
+
+        // Validar token, usuario y estado de suscripción con la API
+        const [user, subStatus] = await Promise.all([
+          api.auth.verifySession(),
+          api.subscription.getStatus(),
+        ]);
+
+        const activeUser = mergeSubscriptionData(user || cachedUser, subStatus);
+        if (activeUser) {
+          api.auth.setUser(activeUser);
+          setCurrentUser(activeUser);
           setIsAuthenticated(true);
         } else {
           setIsAuthenticated(false);
@@ -55,18 +123,58 @@ export default function App() {
     }
 
     checkAuth();
+  }, [mergeSubscriptionData]);
+
+  // Escuchar bloqueo instantáneo por HTTP 402 / 403 desde cualquier módulo
+  useEffect(() => {
+    const handleSubExpired = () => {
+      setForcedExpired(true);
+    };
+    window.addEventListener(SUBSCRIPTION_EXPIRED_EVENT, handleSubExpired);
+    return () => window.removeEventListener(SUBSCRIPTION_EXPIRED_EVENT, handleSubExpired);
   }, []);
+
+  // Re-evaluar vigencia cada 60 segundos mientras la sesión esté abierta
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    const timer = window.setInterval(() => {
+      setClockTick((t) => t + 1);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [isAuthenticated]);
+
+  const subscription = useMemo(
+    () => evaluateSubscription(currentUser, forcedExpired),
+    [currentUser, forcedExpired, clockTick]
+  );
 
   const handleLogout = () => {
     api.auth.logout();
     setCurrentUser(null);
     setIsAuthenticated(false);
+    setForcedExpired(false);
+    setShowRenewalView(false);
+    setPaymentReturnNotice(null);
   };
 
-  const handleLoginSuccess = (user) => {
-    const activeUser = user || api.auth.getUser();
-    setCurrentUser(activeUser);
+  const handleLoginSuccess = async (user) => {
+    const baseUser = user || api.auth.getUser();
+    setForcedExpired(false);
+    setShowRenewalView(false);
+    setCurrentUser(baseUser);
     setIsAuthenticated(true);
+
+    // Consultar estado de suscripción en segundo plano sin bloquear el login
+    try {
+      const subStatus = await api.subscription.getStatus();
+      if (subStatus) {
+        const merged = mergeSubscriptionData(baseUser, subStatus);
+        api.auth.setUser(merged);
+        setCurrentUser(merged);
+      }
+    } catch {
+      // Silencioso: se usa la evaluación por fecha/tipo del usuario
+    }
   };
 
   if (isChecking) {
@@ -89,11 +197,27 @@ export default function App() {
     return <LoginScreen onLoginSuccess={handleLoginSuccess} />;
   }
 
+  // Pantalla completa bloqueante cuando la suscripción venció (desmonta el Dashboard del DOM)
+  if (subscription.isExpired || showRenewalView) {
+    return (
+      <SubscriptionExpiredScreen
+        user={currentUser}
+        subscription={subscription}
+        onLogout={handleLogout}
+        onRefreshSubscription={refreshSubscriptionStatus}
+        onReturnToDashboard={subscription.isExpired ? null : () => setShowRenewalView(false)}
+        paymentReturnNotice={paymentReturnNotice}
+      />
+    );
+  }
+
   return (
-    <DashboardLayout 
+    <DashboardLayout
       user={currentUser}
+      subscription={subscription}
+      onOpenSubscription={() => setShowRenewalView(true)}
       onUpdateUser={(updated) => setCurrentUser(updated)}
-      onLogout={handleLogout} 
+      onLogout={handleLogout}
     />
   );
 }
