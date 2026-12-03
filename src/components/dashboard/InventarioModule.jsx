@@ -18,7 +18,8 @@ import {
   ShoppingBag,
   Filter,
   Plus,
-  Upload
+  Upload,
+  Edit2
 } from 'lucide-react';
 import api from '../../services/api';
 import ImportProductsModal from './ImportProductsModal';
@@ -26,6 +27,13 @@ import ImportProductsModal from './ImportProductsModal';
 export default function InventarioModule({ bcvRate = 884.75 }) {
   const [activeTab, setActiveTab] = useState('stock'); // 'stock' | 'kardex'
   const [showImportModal, setShowImportModal] = useState(false);
+
+  // Modal de edición rápida de precio / costo / stock
+  const [editingPricingProd, setEditingPricingProd] = useState(null);
+  const [quickCost, setQuickCost] = useState('');
+  const [quickPrice, setQuickPrice] = useState('');
+  const [quickStock, setQuickStock] = useState('');
+  const [savingQuickEdit, setSavingQuickEdit] = useState(false);
   
   // Estados para Existencias
   const [products, setProducts] = useState([]);
@@ -197,6 +205,52 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       showNotification(err.message || 'Error al actualizar el stock.', 'error');
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleOpenQuickEdit = (prod) => {
+    setEditingPricingProd(prod);
+    setQuickCost(prod.costo !== undefined && prod.costo !== null && Number(prod.costo) > 0 ? String(prod.costo) : '');
+    setQuickPrice(prod.precio !== undefined && prod.precio !== null && Number(prod.precio) > 0 ? String(prod.precio) : '');
+    setQuickStock(prod.cantidad !== undefined && prod.cantidad !== null ? String(prod.cantidad) : '0');
+  };
+
+  const handleSaveQuickEdit = async (e) => {
+    e.preventDefault();
+    if (!editingPricingProd) return;
+    setSavingQuickEdit(true);
+    try {
+      const targetId = editingPricingProd.id || editingPricingProd.uuid;
+      const nextCost = Math.max(0, parseFloat(quickCost) || 0);
+      const nextPrice = Math.max(0, parseFloat(quickPrice) || 0);
+      const nextStock = Math.max(0, parseFloat(quickStock) || 0);
+
+      await api.productos.update(targetId, {
+        nombre: editingPricingProd.nombre,
+        costo: nextCost,
+        precio: nextPrice,
+        cantidad: nextStock,
+      });
+
+      setProducts((prev) =>
+        prev.map((p) => {
+          if ((p.uuid || p.id) === (editingPricingProd.uuid || editingPricingProd.id)) {
+            return { ...p, costo: nextCost, precio: nextPrice, cantidad: nextStock };
+          }
+          return p;
+        })
+      );
+
+      showNotification(`Precio y stock de "${editingPricingProd.nombre}" actualizados.`);
+      setEditingPricingProd(null);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('optimus:inventory_updated'));
+        window.dispatchEvent(new Event('optimus:data_updated'));
+      }
+    } catch (err) {
+      showNotification(err.message || 'No se pudo actualizar el producto.', 'error');
+    } finally {
+      setSavingQuickEdit(false);
     }
   };
 
@@ -395,7 +449,22 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                             </span>
                           </td>
                           <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
-                            ${Number(p.precio || 0).toFixed(2)}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQuickEdit(p)}
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${
+                                Number(p.precio || 0) <= 0
+                                  ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                                  : 'hover:bg-blue-50 hover:text-blue-700'
+                              }`}
+                              title="Clic para editar precio, costo o stock"
+                            >
+                              <span>${Number(p.precio || 0).toFixed(2)}</span>
+                              {Number(p.precio || 0) <= 0 && (
+                                <span className="text-[10px] font-sans font-bold">Sin precio</span>
+                              )}
+                              <Edit2 className="w-3 h-3 opacity-60" />
+                            </button>
                           </td>
                           <td className="py-3.5 px-4">
                             {isCritical ? (
@@ -676,6 +745,112 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             )}
           </div>
 
+        </div>
+      )}
+
+      {/* Modal de Edición Rápida de Precio / Costo / Stock */}
+      {editingPricingProd && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => !savingQuickEdit && setEditingPricingProd(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 max-w-sm w-full relative shadow-2xl text-xs space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Edit2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                    Editar Precio y Stock
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {editingPricingProd.nombre}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingQuickEdit}
+                onClick={() => setEditingPricingProd(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveQuickEdit} className="space-y-3.5">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Costo ($):</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={quickCost}
+                    onChange={(e) => setQuickCost(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">PVP ($):</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    autoFocus
+                    placeholder="0.00"
+                    value={quickPrice}
+                    onChange={(e) => setQuickPrice(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Stock:</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={quickStock}
+                    onChange={(e) => setQuickStock(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              {quickPrice && !isNaN(parseFloat(quickPrice)) && (
+                <div className="p-2.5 bg-emerald-50 rounded-2xl border border-emerald-200 text-[11px] text-emerald-950 font-mono">
+                  PVP en Bolívares (BCV):{' '}
+                  <strong>
+                    Bs. {(parseFloat(quickPrice) * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </strong>
+                </div>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={savingQuickEdit}
+                  onClick={() => setEditingPricingProd(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQuickEdit}
+                  className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {savingQuickEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{savingQuickEdit ? 'Guardando...' : 'Guardar'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

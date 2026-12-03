@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ShoppingBag, Plus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package } from 'lucide-react';
+import { ShoppingBag, ShoppingCart, Plus, Minus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
 
@@ -25,9 +25,11 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
   const [supplier, setSupplier] = useState('');
   const [amount, setAmount] = useState('');
+  const [prodSearch, setProdSearch] = useState('');
   const [selectedProdId, setSelectedProdId] = useState('');
-  const [prodQty, setProdQty] = useState('10');
+  const [prodQty, setProdQty] = useState('1');
   const [prodCost, setProdCost] = useState('');
+  const [prodPvp, setProdPvp] = useState('');
   const [purchaseItems, setPurchaseItems] = useState([]);
 
   const showNotification = (message, type = 'success') => {
@@ -85,55 +87,184 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const handleOpenModal = () => {
     setModalError('');
     setPurchaseItems([]);
+    setProdSearch('');
     setSelectedProdId('');
-    setProdQty('10');
+    setProdQty('1');
     setProdCost('');
+    setProdPvp('');
+    setAmount('');
     api.productos.getAll().then(res => {
       if (Array.isArray(res)) setProductsList(res);
     }).catch(() => {});
     setShowModal(true);
   };
 
+  const syncAmountFromItems = (items) => {
+    const totalCalc = items.reduce((acc, i) => acc + (Number(i.total) || 0), 0);
+    setAmount(totalCalc > 0 ? totalCalc.toFixed(2) : '');
+  };
+
   const handleAddPurchaseItem = () => {
-    if (!selectedProdId) return;
+    if (!selectedProdId) {
+      setModalError('Selecciona un producto para agregar al carrito de compra.');
+      return;
+    }
     const prod = productsList.find(p => String(p.id || p.uuid) === String(selectedProdId));
     if (!prod) return;
-    const qty = parseFloat(prodQty) || 1;
-    const cost = parseFloat(prodCost) || Number(prod.costo) || 0;
-    const sub = qty * cost;
 
-    const nextItems = [
-      ...purchaseItems,
-      {
-        id: Date.now() + Math.random(),
-        producto_id: prod.id,
-        producto_uuid: prod.uuid,
-        producto: prod.nombre,
-        cantidad: qty,
-        precio: cost,
-        total: sub,
-        stock_actual: Number(prod.cantidad) || 0
-      }
-    ];
+    const qty = parseFloat(prodQty);
+    if (!qty || qty <= 0) {
+      setModalError('La cantidad debe ser mayor a 0.');
+      return;
+    }
+
+    const cost = prodCost !== '' ? parseFloat(prodCost) : (Number(prod.costo) || 0);
+    if (isNaN(cost) || cost < 0) {
+      setModalError('Ingresa un costo unitario válido.');
+      return;
+    }
+
+    const pvpVal = prodPvp !== '' ? parseFloat(prodPvp) : (Number(prod.precio) || 0);
+    const resolvedPvp = isNaN(pvpVal) || pvpVal < 0 ? (Number(prod.precio) || 0) : pvpVal;
+
+    setModalError('');
+
+    const existingIdx = purchaseItems.findIndex(
+      (item) =>
+        (prod.uuid && item.producto_uuid === prod.uuid) ||
+        (prod.id && String(item.producto_id) === String(prod.id))
+    );
+
+    let nextItems;
+    if (existingIdx >= 0) {
+      nextItems = purchaseItems.map((item, idx) => {
+        if (idx !== existingIdx) return item;
+        const nextQty = (Number(item.cantidad) || 0) + qty;
+        return {
+          ...item,
+          cantidad: nextQty,
+          precio: cost,
+          pvp: resolvedPvp,
+          total: nextQty * cost,
+        };
+      });
+    } else {
+      nextItems = [
+        ...purchaseItems,
+        {
+          id: Date.now() + Math.random(),
+          producto_id: prod.id,
+          producto_uuid: prod.uuid,
+          producto: prod.nombre,
+          categoria: prod.categoria || 'General',
+          cantidad: qty,
+          precio: cost,
+          pvp: resolvedPvp,
+          original_pvp: Number(prod.precio) || 0,
+          total: qty * cost,
+          stock_actual: Number(prod.cantidad) || 0,
+        },
+      ];
+    }
+
     setPurchaseItems(nextItems);
-    const totalCalc = nextItems.reduce((acc, i) => acc + i.total, 0);
-    setAmount(totalCalc.toFixed(2));
+    syncAmountFromItems(nextItems);
     setSelectedProdId('');
-    setProdQty('10');
+    setProdQty('1');
     setProdCost('');
+    setProdPvp('');
   };
+
+  const handleUpdatePurchaseItem = (itemId, field, rawVal) => {
+    const nextItems = purchaseItems.map((item) => {
+      if (item.id !== itemId) return item;
+      const updated = { ...item };
+      if (field === 'cantidad') {
+        const nextQty = Math.max(0.01, parseFloat(rawVal) || 0);
+        updated.cantidad = nextQty;
+      } else if (field === 'precio') {
+        updated.precio = Math.max(0, parseFloat(rawVal) || 0);
+      } else if (field === 'pvp') {
+        updated.pvp = Math.max(0, parseFloat(rawVal) || 0);
+      }
+      updated.total = (Number(updated.cantidad) || 0) * (Number(updated.precio) || 0);
+      return updated;
+    });
+    setPurchaseItems(nextItems);
+    syncAmountFromItems(nextItems);
+  };
+
+  const handleRemovePurchaseItem = (itemId) => {
+    const nextItems = purchaseItems.filter((item) => item.id !== itemId);
+    setPurchaseItems(nextItems);
+    syncAmountFromItems(nextItems);
+  };
+
+  const filteredModalProducts = productsList.filter((p) => {
+    if (!prodSearch.trim()) return true;
+    const term = prodSearch.toLowerCase();
+    return (
+      String(p.nombre || '').toLowerCase().includes(term) ||
+      String(p.descripcion || '').toLowerCase().includes(term) ||
+      String(p.categoria || '').toLowerCase().includes(term) ||
+      String(p.proveedor || '').toLowerCase().includes(term)
+    );
+  });
 
   const handleAddPurchase = async (e) => {
     e.preventDefault();
-    if (!amount || parseFloat(amount) <= 0) {
-      setModalError('Por favor ingresa un monto total válido para la factura.');
+
+    // Si seleccionó un producto pero olvidó pulsar "+ Agregar", incluirlo automáticamente
+    let finalItems = [...purchaseItems];
+    if (selectedProdId) {
+      const prod = productsList.find(p => String(p.id || p.uuid) === String(selectedProdId));
+      const qty = parseFloat(prodQty) || 0;
+      const cost = prodCost !== '' ? parseFloat(prodCost) : (Number(prod?.costo) || 0);
+      const pvpVal = prodPvp !== '' ? parseFloat(prodPvp) : (Number(prod?.precio) || 0);
+      if (prod && qty > 0 && !isNaN(cost) && cost >= 0) {
+        const existingIdx = finalItems.findIndex(
+          (item) =>
+            (prod.uuid && item.producto_uuid === prod.uuid) ||
+            (prod.id && String(item.producto_id) === String(prod.id))
+        );
+        if (existingIdx >= 0) {
+          const nextQty = (Number(finalItems[existingIdx].cantidad) || 0) + qty;
+          finalItems[existingIdx] = {
+            ...finalItems[existingIdx],
+            cantidad: nextQty,
+            precio: cost,
+            pvp: isNaN(pvpVal) ? finalItems[existingIdx].pvp : pvpVal,
+            total: nextQty * cost,
+          };
+        } else {
+          finalItems.push({
+            id: Date.now() + Math.random(),
+            producto_id: prod.id,
+            producto_uuid: prod.uuid,
+            producto: prod.nombre,
+            categoria: prod.categoria || 'General',
+            cantidad: qty,
+            precio: cost,
+            pvp: isNaN(pvpVal) ? (Number(prod.precio) || 0) : pvpVal,
+            original_pvp: Number(prod.precio) || 0,
+            total: qty * cost,
+            stock_actual: Number(prod.cantidad) || 0,
+          });
+        }
+      }
+    }
+
+    const itemsTotal = finalItems.reduce((acc, i) => acc + (Number(i.total) || 0), 0);
+    const numTotal = parseFloat(amount) || itemsTotal;
+
+    if (!numTotal || numTotal <= 0) {
+      setModalError('Por favor agrega productos al carrito o ingresa un monto total válido para la factura.');
       return;
     }
     setSaving(true);
     setModalError('');
 
     try {
-      const numTotal = parseFloat(amount) || 0;
       const cleanProv = supplier.trim() || 'Proveedor Directo';
       const matchProv = suppliersList.find(s => (s.nombre || s.name || '').toLowerCase() === cleanProv.toLowerCase());
       const todayDate = new Date().toISOString().split('T')[0];
@@ -144,18 +275,19 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         total: numTotal,
         inicial: numTotal,
         fecha: todayDate,
-        detalles: purchaseItems
+        detalles: finalItems
       });
 
-      // Si se agregaron productos a la factura de compra, sumar automáticamente al stock en MySQL
-      for (const item of purchaseItems) {
+      // Si se agregaron productos al carrito de compra, sumar stock y actualizar costo / PVP en MySQL
+      for (const item of finalItems) {
         if (item.cantidad > 0 && (item.producto_id || item.producto_uuid)) {
           const newStock = (Number(item.stock_actual) || 0) + Number(item.cantidad);
           try {
             await api.productos.update(item.producto_id || item.producto_uuid, {
               nombre: item.producto,
               cantidad: newStock,
-              ...(item.precio > 0 ? { costo: item.precio } : {})
+              ...(item.precio > 0 ? { costo: item.precio } : {}),
+              ...(item.pvp !== undefined && item.pvp !== item.original_pvp ? { precio: item.pvp } : {}),
             });
           } catch (eUp) {
             console.warn('Error sumando stock por compra:', eUp);
@@ -184,11 +316,21 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       setShowModal(false);
       setSupplier('');
       setAmount('');
+      setProdSearch('');
+      setSelectedProdId('');
+      setProdQty('1');
+      setProdCost('');
+      setProdPvp('');
       setPurchaseItems([]);
-      showNotification(`Factura de $${numTotal.toFixed(2)} USD registrada exitosamente.`);
+      showNotification(
+        finalItems.length > 0
+          ? `Compra de ${finalItems.length} producto(s) por $${numTotal.toFixed(2)} USD registrada y stock actualizado.`
+          : `Factura de $${numTotal.toFixed(2)} USD registrada exitosamente.`
+      );
       await fetchPurchases();
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('optimus:inventory_updated'));
+        window.dispatchEvent(new CustomEvent('optimus:data_updated'));
       }
     } catch (err) {
       setModalError(err.message || 'No se pudo registrar la compra. Intenta nuevamente.');
@@ -368,24 +510,24 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         )}
       </div>
 
-      {/* Modal Registrar Compra */}
+      {/* Modal Registrar Compra con Carrito Multi-Producto */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-sm w-full relative shadow-2xl text-xs space-y-4">
+          <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 max-w-2xl w-full relative shadow-2xl text-xs space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
-                  <ShoppingBag className="w-4 h-4" />
+                  <ShoppingCart className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">Registrar Factura de Compra</h3>
-                  <p className="text-[11px] text-slate-500">Agrega una factura de reposición de mercancía</p>
+                  <p className="text-[11px] text-slate-500">Agrega varios productos al carrito para sumar stock y actualizar costos</p>
                 </div>
               </div>
 
               <button 
                 onClick={() => setShowModal(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -402,9 +544,11 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
               </div>
             )}
 
-            <form onSubmit={handleAddPurchase} className="space-y-3.5">
+            <form onSubmit={handleAddPurchase} className="space-y-4">
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Proveedor / Distribuidor:</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Proveedor / Distribuidor: <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
                   required
@@ -423,114 +567,253 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                 <span className="text-[10px] text-slate-400 mt-1 block">Selecciona uno registrado o escribe uno nuevo</span>
               </div>
 
-              {/* Reposición de Productos en esta Factura (Opcional - Suma Stock y sincroniza CompraDetalles) */}
-              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                <label className="block text-slate-800 font-bold text-[11px] flex items-center gap-1.5">
-                  <Package className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Productos Recibidos (Opcional • Suma al Stock):</span>
-                </label>
-                <select
-                  value={selectedProdId}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSelectedProdId(val);
-                    const p = productsList.find(x => String(x.id || x.uuid) === String(val));
-                    if (p) setProdCost(String(p.costo || '1.00'));
-                  }}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 font-semibold"
-                >
-                  <option value="">-- Seleccionar producto para sumar stock --</option>
-                  {productsList.map(p => (
-                    <option key={p.id || p.uuid} value={p.id || p.uuid}>
-                      {p.nombre} (Stock: {p.cantidad} • Costo: ${Number(p.costo || 0).toFixed(2)})
-                    </option>
-                  ))}
-                </select>
+              {/* Selector + Carrito de Productos */}
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-slate-800 font-extrabold text-[11px] flex items-center gap-1.5">
+                    <Package className="w-4 h-4 text-blue-600" />
+                    <span>Carrito de Productos Recibidos (Suma al Stock):</span>
+                  </label>
+                  {purchaseItems.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-bold text-[10px]">
+                      {purchaseItems.length} artículo(s) • {purchaseItems.reduce((a, i) => a + (Number(i.cantidad) || 0), 0)} uds
+                    </span>
+                  )}
+                </div>
 
+                {/* Buscador rápido + selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={prodSearch}
+                      onChange={(e) => setProdSearch(e.target.value)}
+                      placeholder="Filtrar producto por nombre o SKU..."
+                      className="w-full bg-white border border-slate-300 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-900"
+                    />
+                  </div>
+                  <select
+                    value={selectedProdId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedProdId(val);
+                      const p = productsList.find(x => String(x.id || x.uuid) === String(val));
+                      if (p) {
+                        setProdCost(p.costo ? String(p.costo) : '');
+                        setProdPvp(p.precio ? String(p.precio) : '');
+                        if (!prodQty || parseFloat(prodQty) <= 0) setProdQty('1');
+                      }
+                    }}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 font-semibold cursor-pointer"
+                  >
+                    <option value="">-- Seleccionar producto ({filteredModalProducts.length}) --</option>
+                    {filteredModalProducts.map(p => (
+                      <option key={p.id || p.uuid} value={p.id || p.uuid}>
+                        {p.nombre} (Stock: {p.cantidad ?? 0} • Costo: ${Number(p.costo || 0).toFixed(2)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Controles para agregar producto seleccionado */}
                 {selectedProdId && (
-                  <div className="grid grid-cols-3 gap-2 pt-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                     <div>
-                      <span className="text-[10px] text-slate-500 font-bold block">Cant. (+):</span>
+                      <span className="text-[10px] text-slate-500 font-bold block mb-0.5">Cantidad (+):</span>
                       <input
                         type="number"
                         min="1"
+                        step="any"
                         value={prodQty}
                         onChange={(e) => setProdQty(e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 font-mono font-bold text-xs"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-mono font-bold text-xs"
                       />
                     </div>
                     <div>
-                      <span className="text-[10px] text-slate-500 font-bold block">Costo ($):</span>
+                      <span className="text-[10px] text-slate-500 font-bold block mb-0.5">Costo Unit. ($):</span>
                       <input
                         type="number"
                         step="0.01"
+                        min="0"
+                        placeholder="0.00"
                         value={prodCost}
                         onChange={(e) => setProdCost(e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 font-mono font-bold text-xs"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-mono font-bold text-xs"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 font-bold block mb-0.5">PVP Venta ($):</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Opcional"
+                        value={prodPvp}
+                        onChange={(e) => setProdPvp(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-mono font-bold text-xs"
                       />
                     </div>
                     <div className="flex items-end">
                       <button
                         type="button"
                         onClick={handleAddPurchaseItem}
-                        className="w-full py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-[11px]"
+                        className="w-full py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1 cursor-pointer transition-colors"
                       >
-                        + Agregar
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Agregar</span>
                       </button>
                     </div>
                   </div>
                 )}
 
-                {purchaseItems.length > 0 && (
-                  <div className="divide-y divide-slate-200/70 border-t border-slate-200 pt-1.5 space-y-1">
-                    {purchaseItems.map(item => (
-                      <div key={item.id} className="flex items-center justify-between text-[11px] pt-1">
-                        <span className="font-semibold text-slate-800 truncate">
-                          +{item.cantidad}x {item.producto}
-                        </span>
-                        <span className="font-mono font-bold text-blue-700">
-                          ${item.total.toFixed(2)}
-                        </span>
-                      </div>
-                    ))}
+                {/* Lista / Tabla del Carrito */}
+                {purchaseItems.length > 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="overflow-x-auto max-h-56">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                          <tr>
+                            <th className="py-2 px-3">Producto</th>
+                            <th className="py-2 px-2 text-center">Cant.</th>
+                            <th className="py-2 px-2">Costo ($)</th>
+                            <th className="py-2 px-2">PVP ($)</th>
+                            <th className="py-2 px-2 text-right">Subtotal</th>
+                            <th className="py-2 px-2 text-right"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {purchaseItems.map(item => (
+                            <tr key={item.id} className="hover:bg-slate-50/70">
+                              <td className="py-2 px-3">
+                                <span className="font-bold text-slate-900 block truncate max-w-[160px]">
+                                  {item.producto}
+                                </span>
+                                <span className="text-[10px] text-emerald-700 font-mono">
+                                  Stock: {item.stock_actual} → {item.stock_actual + Number(item.cantidad || 0)}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2">
+                                <div className="flex items-center justify-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdatePurchaseItem(item.id, 'cantidad', Math.max(1, Number(item.cantidad) - 1))}
+                                    className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    step="any"
+                                    value={item.cantidad}
+                                    onChange={(e) => handleUpdatePurchaseItem(item.id, 'cantidad', e.target.value)}
+                                    className="w-12 text-center bg-white border border-slate-300 rounded-lg py-0.5 font-mono font-bold text-[11px]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdatePurchaseItem(item.id, 'cantidad', Number(item.cantidad) + 1)}
+                                    className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="py-2 px-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={item.precio}
+                                  onChange={(e) => handleUpdatePurchaseItem(item.id, 'precio', e.target.value)}
+                                  className="w-16 bg-white border border-slate-300 rounded-lg px-1.5 py-0.5 font-mono font-bold text-[11px]"
+                                />
+                              </td>
+                              <td className="py-2 px-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={item.pvp ?? 0}
+                                  onChange={(e) => handleUpdatePurchaseItem(item.id, 'pvp', e.target.value)}
+                                  className="w-16 bg-white border border-slate-300 rounded-lg px-1.5 py-0.5 font-mono font-bold text-[11px] text-emerald-800"
+                                />
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono font-extrabold text-blue-700">
+                                ${(Number(item.total) || 0).toFixed(2)}
+                              </td>
+                              <td className="py-2 px-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemovePurchaseItem(item.id)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                                  title="Quitar del carrito"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
+                ) : (
+                  <p className="text-[11px] text-slate-400 text-center py-2">
+                    Selecciona productos arriba y pulsa <strong>+ Agregar</strong> para armar tu factura de compra, o ingresa solo el monto total abajo.
+                  </p>
                 )}
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Monto Total Factura ($ USD):</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder="150.00"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 font-mono font-bold text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-                />
-              </div>
-
-              {amount && !isNaN(parseFloat(amount)) && (
-                <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-200 text-[11px] text-emerald-950 font-mono">
-                  Monto en Bolívares (BCV): <strong className="font-extrabold text-emerald-900">Bs. {(parseFloat(amount) * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Monto Total Factura ($ USD):</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    placeholder="150.00"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 font-mono font-bold text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
                 </div>
-              )}
+
+                {amount && !isNaN(parseFloat(amount)) ? (
+                  <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-200 text-[11px] text-emerald-950 font-mono">
+                    Equivalente BCV:{' '}
+                    <strong className="font-extrabold text-emerald-900 block text-xs mt-0.5">
+                      Bs. {(parseFloat(amount) * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </strong>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-[11px] text-slate-500">
+                    El total se calcula automáticamente al agregar productos al carrito.
+                  </div>
+                )}
+              </div>
 
               <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold transition-colors"
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5"
+                  className="px-5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{saving ? 'Guardando...' : 'Guardar Factura'}</span>
+                  <span>
+                    {saving
+                      ? 'Guardando...'
+                      : purchaseItems.length > 0
+                        ? `Guardar Compra (${purchaseItems.length})`
+                        : 'Guardar Factura'}
+                  </span>
                 </button>
               </div>
             </form>

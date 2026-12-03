@@ -42,6 +42,7 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
 
   const [duplicateMode, setDuplicateMode] = useState('skip'); // 'skip' | 'update' | 'create'
   const [previewFilter, setPreviewFilter] = useState('all'); // 'all' | 'ready' | 'duplicate' | 'error'
+  const [rowOverrides, setRowOverrides] = useState({}); // { [rowNumber]: { costo?, precio?, cantidad? } }
 
   const [progress, setProgress] = useState({ current: 0, total: 0, phase: '' });
   const [resultSummary, setResultSummary] = useState(null);
@@ -58,9 +59,22 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
     setShowMappingEditor(false);
     setDuplicateMode('skip');
     setPreviewFilter('all');
+    setRowOverrides({});
     setProgress({ current: 0, total: 0, phase: '' });
     setResultSummary(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleRowOverride = (rowNumber, field, rawVal) => {
+    const parsed = rawVal === '' ? '' : Math.max(0, parseFloat(rawVal));
+    setRowOverrides((prev) => ({
+      ...prev,
+      [rowNumber]: {
+        ...(prev[rowNumber] || {}),
+        [field]: parsed === '' || Number.isNaN(parsed) ? 0 : parsed,
+        [`${field}Provided`]: rawVal !== '',
+      },
+    }));
   };
 
   const handleClose = () => {
@@ -110,14 +124,28 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
     if (rawRows.length === 0) {
       return { evaluatedRows: [], newCategories: [], newSuppliers: [] };
     }
-    return evaluateImportRows({
+    const base = evaluateImportRows({
       rows: rawRows,
       columnMapping,
       existingProducts,
       existingCategories,
       existingSuppliers,
     });
-  }, [rawRows, columnMapping, existingProducts, existingCategories, existingSuppliers]);
+    if (Object.keys(rowOverrides).length === 0) return base;
+    return {
+      ...base,
+      evaluatedRows: base.evaluatedRows.map((r) => {
+        const ov = rowOverrides[r.rowNumber];
+        if (!ov) return r;
+        return {
+          ...r,
+          ...(ov.costo !== undefined ? { costo: ov.costo, costoProvided: ov.costoProvided ?? true } : {}),
+          ...(ov.precio !== undefined ? { precio: ov.precio, precioProvided: ov.precioProvided ?? true } : {}),
+          ...(ov.cantidad !== undefined ? { cantidad: ov.cantidad, cantidadProvided: ov.cantidadProvided ?? true } : {}),
+        };
+      }),
+    };
+  }, [rawRows, columnMapping, existingProducts, existingCategories, existingSuppliers, rowOverrides]);
 
   const stats = useMemo(() => {
     const rows = evaluation.evaluatedRows;
@@ -626,6 +654,13 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
                 ))}
               </div>
 
+              {/* Aviso de edición directa de precios */}
+              {evaluation.evaluatedRows.some((r) => r.status !== 'error' && Number(r.precio) <= 0) && (
+                <div className="p-2.5 rounded-2xl bg-blue-50/80 border border-blue-200 text-[11px] text-blue-900">
+                  <strong>Tip:</strong> Algunas filas vienen sin PVP ($0.00). Puedes escribir el <strong>Costo</strong>, <strong>PVP</strong> o <strong>Stock</strong> directamente en la tabla antes de importar, o editarlos luego en <strong>Inventario</strong> o <strong>Productos</strong>.
+                </div>
+              )}
+
               {/* Tabla de vista previa */}
               <div className="border border-slate-200 rounded-2xl overflow-hidden">
                 <div className="overflow-x-auto max-h-64">
@@ -636,9 +671,9 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
                         <th className="py-2.5 px-3">Producto</th>
                         <th className="py-2.5 px-3">Categoría</th>
                         <th className="py-2.5 px-3">Proveedor</th>
-                        <th className="py-2.5 px-3">Costo</th>
-                        <th className="py-2.5 px-3">PVP</th>
-                        <th className="py-2.5 px-3">Stock</th>
+                        <th className="py-2.5 px-2">Costo ($)</th>
+                        <th className="py-2.5 px-2">PVP ($)</th>
+                        <th className="py-2.5 px-2">Stock</th>
                         <th className="py-2.5 px-3">Estado</th>
                       </tr>
                     </thead>
@@ -662,13 +697,41 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
                           <td className="py-2 px-3 text-slate-700">
                             {row.proveedor || <span className="text-rose-500 italic">Falta</span>}
                           </td>
-                          <td className="py-2 px-3 font-mono text-slate-600">
-                            ${row.costo.toFixed(2)}
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={row.costo}
+                              onChange={(e) => handleRowOverride(row.rowNumber, 'costo', e.target.value)}
+                              className="w-16 bg-white border border-slate-200 focus:border-blue-500 rounded-lg px-1.5 py-0.5 font-mono text-slate-700"
+                            />
                           </td>
-                          <td className="py-2 px-3 font-mono font-bold text-slate-900">
-                            ${row.precio.toFixed(2)}
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={row.precio}
+                              onChange={(e) => handleRowOverride(row.rowNumber, 'precio', e.target.value)}
+                              className={`w-16 rounded-lg px-1.5 py-0.5 font-mono font-bold border ${
+                                Number(row.precio) <= 0
+                                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                  : 'bg-white border-slate-200 text-slate-900 focus:border-blue-500'
+                              }`}
+                              title={Number(row.precio) <= 0 ? 'Sin precio asignado — puedes escribirlo aquí' : 'Editar PVP'}
+                            />
                           </td>
-                          <td className="py-2 px-3 font-mono text-slate-800">{row.cantidad}</td>
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={row.cantidad}
+                              onChange={(e) => handleRowOverride(row.rowNumber, 'cantidad', e.target.value)}
+                              className="w-14 bg-white border border-slate-200 focus:border-blue-500 rounded-lg px-1.5 py-0.5 font-mono text-slate-800"
+                            />
+                          </td>
                           <td className="py-2 px-3">
                             {row.status === 'ready' && (
                               <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
