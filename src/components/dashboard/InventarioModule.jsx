@@ -17,12 +17,15 @@ import {
   ShoppingCart,
   ShoppingBag,
   Filter,
-  Plus
+  Plus,
+  Upload
 } from 'lucide-react';
 import api from '../../services/api';
+import ImportProductsModal from './ImportProductsModal';
 
 export default function InventarioModule({ bcvRate = 884.75 }) {
   const [activeTab, setActiveTab] = useState('stock'); // 'stock' | 'kardex'
+  const [showImportModal, setShowImportModal] = useState(false);
   
   // Estados para Existencias
   const [products, setProducts] = useState([]);
@@ -247,7 +250,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <button
             onClick={() => {
               fetchStock();
@@ -258,6 +261,15 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             title="Actualizar inventario y kardex"
           >
             <RefreshCw className={`w-4 h-4 ${(loading || kardexLoading) ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="px-4 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-md shadow-blue-500/20 hover:shadow-lg hover:shadow-blue-500/30 shrink-0 cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Importar Excel / CSV</span>
           </button>
 
           <span className="text-xs font-bold px-3 py-2 rounded-2xl bg-amber-50 text-amber-900 border border-amber-200/80 flex items-center gap-1.5 shadow-2xs">
@@ -666,6 +678,20 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
 
         </div>
       )}
+
+      <ImportProductsModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        onImported={async (summary) => {
+          await fetchStock();
+          const totalOk = (summary?.created || 0) + (summary?.updated || 0);
+          if (totalOk > 0) {
+            showNotification(
+              `Importación lista: ${summary.created} creado(s), ${summary.updated} actualizado(s).`
+            );
+          }
+        }}
+      />
 
       {/* Toast Notification */}
       {toast && (
