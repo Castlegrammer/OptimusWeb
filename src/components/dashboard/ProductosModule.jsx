@@ -122,23 +122,29 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
   const handleAddProduct = async (e) => {
     e.preventDefault();
-    if (!newName || !newPrice) return;
+    const trimmedName = newName.trim();
+    const trimmedCategory = (newCategory || '').trim();
+    const trimmedSupplier = newSupplier.trim();
+    if (!trimmedName || !trimmedCategory || !trimmedSupplier) {
+      setModalError('El nombre, la categoría y el proveedor son obligatorios.');
+      return;
+    }
     setSaving(true);
     setModalError('');
 
     try {
-      const selectedCat = newCategory || (categories.length > 0 ? categories[0].nombre : 'General');
+      const selectedCat = trimmedCategory;
       const matchedCatObj = categories.find(c => (c.nombre || '').toLowerCase() === selectedCat.toLowerCase());
-      const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === newSupplier.trim().toLowerCase());
+      const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === trimmedSupplier.toLowerCase());
       const resolvedSku = newSku.trim() || generateAutoProductCode();
       const skuText = `SKU: ${resolvedSku}`;
 
       const createPayload = {
-        nombre: newName.trim(),
+        nombre: trimmedName,
         descripcion: skuText,
         categoria: selectedCat,
         categoria_uuid: matchedCatObj?.uuid || null,
-        proveedor: newSupplier.trim(),
+        proveedor: trimmedSupplier,
         proveedor_uuid: matchedSupObj?.uuid || null,
         costo: parseFloat(newCost) || 0,
         precio: parseFloat(newPrice) || 0,
@@ -200,23 +206,29 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
   const handleSaveEditProduct = async (e) => {
     e.preventDefault();
-    if (!editName || !editPrice) return;
+    const trimmedName = editName.trim();
+    const trimmedCategory = (editCategory || '').trim();
+    const trimmedSupplier = editSupplier.trim();
+    if (!trimmedName || !trimmedCategory || !trimmedSupplier) {
+      setModalError('El nombre, la categoría y el proveedor son obligatorios.');
+      return;
+    }
     setSaving(true);
     setModalError('');
 
     try {
       const targetUuid = editingProduct.id || editingProduct.uuid;
       const skuText = editSku.trim() ? `SKU: ${editSku.trim()}` : '';
-      const selectedCat = editCategory || (categories.length > 0 ? categories[0].nombre : 'General');
+      const selectedCat = trimmedCategory;
       const matchedCatObj = categories.find(c => (c.nombre || '').toLowerCase() === selectedCat.toLowerCase());
-      const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === editSupplier.trim().toLowerCase());
+      const matchedSupObj = availableSuppliers.find(s => (s.nombre || s.name || '').toLowerCase() === trimmedSupplier.toLowerCase());
 
       const updatePayload = {
-        nombre: editName.trim(),
+        nombre: trimmedName,
         descripcion: skuText,
         categoria: selectedCat,
         categoria_uuid: matchedCatObj?.uuid || null,
-        proveedor: editSupplier.trim(),
+        proveedor: trimmedSupplier,
         proveedor_uuid: matchedSupObj?.uuid || null,
         costo: parseFloat(editCost) || 0,
         precio: parseFloat(editPrice) || 0,
@@ -491,7 +503,9 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
             <form onSubmit={handleAddProduct} className="space-y-3.5">
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Nombre del Producto:</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Nombre del Producto: <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
                   required
@@ -553,7 +567,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
               <div>
                 <label className="block text-slate-700 font-bold mb-1 flex items-center gap-1.5">
                   <Tag className="w-4 h-4 text-indigo-600" />
-                  <span>Categoría:</span>
+                  <span>Categoría: <span className="text-rose-500">*</span></span>
                 </label>
                 <select
                   required
@@ -580,9 +594,12 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Proveedor / Distribuidor:</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Proveedor / Distribuidor: <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
+                  required
                   list="product-suppliers-datalist"
                   placeholder="Ej. Distribuidora Santa Elena C.A., Polar..."
                   value={newSupplier}
@@ -613,7 +630,6 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   <input
                     type="number"
                     step="0.01"
-                    required
                     placeholder="1.50"
                     value={newPrice}
                     onChange={(e) => setNewPrice(e.target.value)}
@@ -690,7 +706,9 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
             <form onSubmit={handleSaveEditProduct} className="space-y-3.5">
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Nombre del Producto:</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Nombre del Producto: <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
                   required
@@ -750,7 +768,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
               <div>
                 <label className="block text-slate-700 font-bold mb-1 flex items-center gap-1.5">
                   <Tag className="w-4 h-4 text-indigo-600" />
-                  <span>Categoría:</span>
+                  <span>Categoría: <span className="text-rose-500">*</span></span>
                 </label>
                 <select
                   required
@@ -772,9 +790,12 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Proveedor / Distribuidor:</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Proveedor / Distribuidor: <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
+                  required
                   list="product-suppliers-datalist-edit"
                   placeholder="Ej. Distribuidora Santa Elena C.A., Polar..."
                   value={editSupplier}
@@ -805,7 +826,6 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   <input
                     type="number"
                     step="0.01"
-                    required
                     placeholder="1.50"
                     value={editPrice}
                     onChange={(e) => setEditPrice(e.target.value)}
