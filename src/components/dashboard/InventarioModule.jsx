@@ -9,17 +9,19 @@ import {
   AlertCircle, 
   X,
   FileText,
-  TrendingUp,
-  TrendingDown,
   ArrowUpRight,
   ArrowDownLeft,
   DollarSign,
-  ShoppingCart,
-  ShoppingBag,
-  Filter,
-  Plus,
   Upload,
-  Edit2
+  Edit2,
+  Package,
+  Receipt,
+  Wallet,
+  Truck,
+  Info,
+  Eye,
+  Clock,
+  Banknote
 } from 'lucide-react';
 import api from '../../services/api';
 import ImportProductsModal from './ImportProductsModal';
@@ -45,8 +47,10 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   // Estados para Kardex
   const [kardexMovements, setKardexMovements] = useState([]);
   const [kardexLoading, setKardexLoading] = useState(false);
-  const [kardexFilter, setKardexFilter] = useState('todos'); // 'todos' | 'ventas' | 'compras'
+  const [kardexFilter, setKardexFilter] = useState('todos'); // 'todos' | 'ventas' | 'abonos' | 'compras' | 'pagos_prov'
   const [kardexSearch, setKardexSearch] = useState('');
+  const [selectedMovement, setSelectedMovement] = useState(null);
+  const [showKardexGuide, setShowKardexGuide] = useState(false);
 
   const showNotification = (message, type = 'success') => {
     setToast({ message, type });
@@ -65,106 +69,268 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     }
   };
 
-  // Cargar movimientos para el Kardex
+  // Normalizar lista de detalles de productos (ventas o compras)
+  const normalizeDetalles = (rawList) => {
+    if (!Array.isArray(rawList)) return [];
+    return rawList
+      .filter((d) => d && Number(d.eliminado ?? d.Eliminado ?? 0) !== 1)
+      .map((d) => {
+        const cantidad = Number(d.cantidad ?? d.Cantidad ?? 1) || 1;
+        const precio = Number(d.precio ?? d.Precio ?? d.costo ?? d.Costo ?? 0) || 0;
+        const total = Number(d.total ?? d.Total) || (cantidad * precio);
+        return {
+          producto: String(d.producto ?? d.Producto ?? d.nombre ?? 'Producto').trim() || 'Producto',
+          cantidad,
+          precio,
+          total,
+        };
+      });
+  };
+
+  const parseTimestamp = (dateVal) => {
+    if (!dateVal) return 0;
+    const ts = new Date(dateVal).getTime();
+    return Number.isNaN(ts) ? 0 : ts;
+  };
+
+  // Cargar movimientos para el Kardex (con desglose de productos y flujo real de caja)
   const fetchKardexData = async () => {
     setKardexLoading(true);
     try {
-      const [ventasRes, comprasRes, abonosRes, pagosRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, syncRes] = await Promise.allSettled([
         api.ventas.getAll(1, 300),
         api.compras.getAll(),
-        api.abonosClientes.getAll(),
-        api.pagosProveedores.getAll()
+        api.sync.pull('2000-01-01')
       ]);
 
       const sales = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
       const purchases = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
-      const abonos = (abonosRes.status === 'fulfilled' && Array.isArray(abonosRes.value)) ? abonosRes.value : [];
-      const pagos = (pagosRes.status === 'fulfilled' && Array.isArray(pagosRes.value)) ? pagosRes.value : [];
+      const syncData = (syncRes.status === 'fulfilled' && syncRes.value?.data) ? syncRes.value.data : {};
+
+      // Extraer abonos y pagos desde sync/pull (con fallback seguro si viene vacío)
+      let abonos = Array.isArray(syncData.abonos_clientes)
+        ? syncData.abonos_clientes.filter((a) => Number(a.eliminado ?? a.Eliminado ?? 0) !== 1)
+        : [];
+      let pagos = Array.isArray(syncData.pagos_proveedores)
+        ? syncData.pagos_proveedores.filter((p) => Number(p.eliminado ?? p.Eliminado ?? 0) !== 1)
+        : [];
+
+      if (syncRes.status !== 'fulfilled') {
+        const [abonosFallback, pagosFallback] = await Promise.allSettled([
+          api.abonosClientes.getAll(),
+          api.pagosProveedores.getAll()
+        ]);
+        if (abonosFallback.status === 'fulfilled' && Array.isArray(abonosFallback.value)) {
+          abonos = abonosFallback.value;
+        }
+        if (pagosFallback.status === 'fulfilled' && Array.isArray(pagosFallback.value)) {
+          pagos = pagosFallback.value;
+        }
+      }
+
+      // Indexar detalles de ventas y compras por UUID / ID para enriquecer movimientos heredados o sin join
+      const ventaDetallesMap = new Map();
+      if (Array.isArray(syncData.venta_detalles)) {
+        for (const d of syncData.venta_detalles) {
+          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
+          const keys = [d.venta_uuid, d.venta_id].filter(Boolean).map((k) => String(k).toLowerCase());
+          for (const key of keys) {
+            if (!ventaDetallesMap.has(key)) ventaDetallesMap.set(key, []);
+            ventaDetallesMap.get(key).push(d);
+          }
+        }
+      }
+
+      const compraDetallesMap = new Map();
+      if (Array.isArray(syncData.compra_detalles)) {
+        for (const d of syncData.compra_detalles) {
+          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
+          const keys = [d.compra_uuid, d.compra_id].filter(Boolean).map((k) => String(k).toLowerCase());
+          for (const key of keys) {
+            if (!compraDetallesMap.has(key)) compraDetallesMap.set(key, []);
+            compraDetallesMap.get(key).push(d);
+          }
+        }
+      }
 
       const movements = [];
 
-      // Mapear ventas (Salida de mercancía + Ingreso monetario)
+      // 1. Mapear VENTAS (Salida de mercancía + Ingreso real en caja según inicial pagada)
       for (const v of sales) {
-        const totalUsd = Number(v.total) || 0;
-        const inicialUsd = Number(v.inicial ?? totalUsd);
-        const isFiado = (totalUsd - inicialUsd) > 0.009;
+        const totalUsd = Number(v.total ?? v.Total ?? v.total_usd ?? 0) || 0;
+        const rawInicial = v.inicial !== undefined && v.inicial !== null ? Number(v.inicial) : totalUsd;
+        const inicialUsd = Math.min(totalUsd, Math.max(0, Number.isNaN(rawInicial) ? totalUsd : rawInicial));
+        const pendienteUsd = Math.max(0, totalUsd - inicialUsd);
+        const isFiado = pendienteUsd > 0.009;
+
+        const rawDetalles =
+          (Array.isArray(v.detalles) && v.detalles.length > 0)
+            ? v.detalles
+            : (ventaDetallesMap.get(String(v.uuid || '').toLowerCase()) ||
+               ventaDetallesMap.get(String(v.id || '').toLowerCase()) ||
+               []);
+        const detalles = normalizeDetalles(rawDetalles);
+        const totalUnidades = detalles.length > 0
+          ? detalles.reduce((acc, d) => acc + d.cantidad, 0)
+          : (Number(v.total_cantidad) || 0);
+        const productosResumen = detalles.length > 0
+          ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
+          : (v.productos_resumen || v.concepto || 'Venta en mostrador');
+
         movements.push({
           id: `v-${v.uuid || v.id}`,
-          tipo: 'VENTA',
-          subtipo: isFiado ? 'Venta a Crédito (Fiado)' : 'Salida de Inventario / Ingreso en Caja',
+          categoria: 'ventas',
+          tipo: isFiado ? 'VENTA FIADA' : 'VENTA',
+          subtipo: isFiado
+            ? (inicialUsd > 0 ? 'Crédito con pago inicial' : 'Venta 100% a crédito (Fiado)')
+            : 'Venta al contado',
           fecha: v.fecha || v.created_at || 'Reciente',
-          timestamp: new Date(v.fecha || v.created_at || Date.now()).getTime(),
+          timestamp: parseTimestamp(v.fecha || v.created_at),
           comprobante: v.id ? `#V-${String(v.id).padStart(4, '0')}` : `#V-${String(v.uuid || '').substring(0, 6)}`,
           tercero: v.cliente || 'Consumidor Final',
           rolTercero: 'Cliente',
-          montoUsd: totalUsd,
-          montoBs: totalUsd * bcvRate,
-          signo: '+',
-          badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-          impacto: isFiado ? 'Salida / Por Cobrar' : 'Salida de Stock'
+          detalles,
+          productosResumen,
+          totalUnidades,
+          stockDelta: totalUnidades > 0 ? -totalUnidades : 0,
+          afectaStock: true,
+          isFiado,
+          montoFacturaUsd: totalUsd,
+          inicialUsd,
+          pendienteUsd,
+          montoCajaUsd: inicialUsd,
+          montoCajaBs: inicialUsd * bcvRate,
+          montoFacturaBs: totalUsd * bcvRate,
+          signo: inicialUsd > 0 ? '+' : '',
+          badgeColor: isFiado
+            ? 'bg-amber-100 text-amber-900 border-amber-300'
+            : 'bg-emerald-100 text-emerald-800 border-emerald-300',
+          explicacion: isFiado
+            ? `Factura emitida por $${totalUsd.toFixed(2)}. En caja ingresaron $${inicialUsd.toFixed(2)} como inicial y quedaron $${pendienteUsd.toFixed(2)} pendientes por cobrar (los abonos futuros aparecerán aparte sin duplicar esta factura).`
+            : `Venta cobrada al contado por $${totalUsd.toFixed(2)}. Descuenta el stock vendido e ingresa el monto total en caja.`
         });
       }
 
-      // Mapear compras (Entrada de mercancía + Egreso monetario)
+      // 2. Mapear COMPRAS (Entrada de mercancía + Egreso de caja según inicial pagada)
       for (const c of purchases) {
-        const totalUsd = Number(c.total ?? c.Total ?? c.monto ?? 0);
+        const totalUsd = Number(c.total ?? c.Total ?? c.monto ?? 0) || 0;
+        const rawInicial = c.inicial !== undefined && c.inicial !== null ? Number(c.inicial) : totalUsd;
+        const inicialUsd = Math.min(totalUsd, Math.max(0, Number.isNaN(rawInicial) ? totalUsd : rawInicial));
+        const pendienteUsd = Math.max(0, totalUsd - inicialUsd);
+        const isCredito = pendienteUsd > 0.009;
+
+        const rawDetalles =
+          (Array.isArray(c.detalles) && c.detalles.length > 0)
+            ? c.detalles
+            : (compraDetallesMap.get(String(c.uuid || '').toLowerCase()) ||
+               compraDetallesMap.get(String(c.id || '').toLowerCase()) ||
+               []);
+        const detalles = normalizeDetalles(rawDetalles);
+        const totalUnidades = detalles.length > 0
+          ? detalles.reduce((acc, d) => acc + d.cantidad, 0)
+          : (Number(c.total_cantidad) || 0);
+        const productosResumen = detalles.length > 0
+          ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
+          : (c.productos_resumen || 'Reposición / Factura de compra');
+
         movements.push({
           id: `c-${c.uuid || c.id}`,
-          tipo: 'COMPRA',
-          subtipo: 'Entrada de Inventario / Egreso de Caja',
+          categoria: 'compras',
+          tipo: isCredito ? 'COMPRA CRÉDITO' : 'COMPRA',
+          subtipo: isCredito ? 'Entrada de mercancía a crédito' : 'Entrada de inventario / Compra',
           fecha: c.fecha || c.created_at || 'Reciente',
-          timestamp: new Date(c.fecha || c.created_at || Date.now()).getTime(),
+          timestamp: parseTimestamp(c.fecha || c.created_at),
           comprobante: c.id ? `#C-${String(c.id).padStart(4, '0')}` : `#C-${String(c.uuid || '').substring(0, 6)}`,
           tercero: c.proveedor || c.Proveedor || 'Proveedor General',
           rolTercero: 'Proveedor',
-          montoUsd: totalUsd,
-          montoBs: totalUsd * bcvRate,
-          signo: '-',
+          detalles,
+          productosResumen,
+          totalUnidades,
+          stockDelta: totalUnidades > 0 ? totalUnidades : 0,
+          afectaStock: true,
+          isFiado: isCredito,
+          montoFacturaUsd: totalUsd,
+          inicialUsd,
+          pendienteUsd,
+          montoCajaUsd: inicialUsd,
+          montoCajaBs: inicialUsd * bcvRate,
+          montoFacturaBs: totalUsd * bcvRate,
+          signo: inicialUsd > 0 ? '-' : '',
           badgeColor: 'bg-rose-100 text-rose-800 border-rose-300',
-          impacto: 'Entrada de Stock'
+          explicacion: isCredito
+            ? `Compra de mercancía por $${totalUsd.toFixed(2)}. Se pagaron $${inicialUsd.toFixed(2)} al momento y quedaron $${pendienteUsd.toFixed(2)} pendientes al proveedor.`
+            : `Compra de mercancía pagada al proveedor por $${totalUsd.toFixed(2)}. Suma unidades al inventario y registra el egreso de caja.`
         });
       }
 
-      // Mapear abonos de clientes sincronizados (AbonosClientes)
+      // 3. Mapear ABONOS DE CLIENTES (Solo flujo de caja: cobro de deuda fiada, NO mueve stock)
       for (const a of abonos) {
-        const montoUsd = Number(a.monto) || 0;
+        const montoUsd = Number(a.monto ?? a.Monto ?? 0) || 0;
         if (montoUsd > 0) {
+          const fechaAbono = a.fecha || a.Fecha || 'Reciente';
+          const clienteNombre = a.cliente || a.Cliente || 'Cliente Registrado';
+          const abonoId = a.uuid || a.id || a.IDAbono || '';
           movements.push({
-            id: `a-${a.uuid || a.id}`,
-            tipo: 'ABONO',
-            subtipo: 'Cobro de Libreta (Abono)',
-            fecha: a.fecha || 'Reciente',
-            timestamp: new Date(a.fecha || Date.now()).getTime(),
-            comprobante: `#AB-${String(a.uuid || a.id || '').substring(0, 6)}`,
-            tercero: a.cliente || 'Cliente Registrado',
-            rolTercero: 'Abono Cliente',
-            montoUsd,
-            montoBs: montoUsd * bcvRate,
+            id: `a-${abonoId}`,
+            categoria: 'abonos',
+            tipo: 'ABONO CLIENTE',
+            subtipo: 'Cobro de deuda (Libreta / Fiado)',
+            fecha: fechaAbono,
+            timestamp: parseTimestamp(fechaAbono),
+            comprobante: `#AB-${String(abonoId).substring(0, 6)}`,
+            tercero: clienteNombre,
+            rolTercero: 'Cliente (Libreta)',
+            detalles: [],
+            productosResumen: 'Abono a cuenta fiada',
+            totalUnidades: 0,
+            stockDelta: 0,
+            afectaStock: false,
+            isFiado: false,
+            montoFacturaUsd: montoUsd,
+            inicialUsd: montoUsd,
+            pendienteUsd: 0,
+            montoCajaUsd: montoUsd,
+            montoCajaBs: montoUsd * bcvRate,
+            montoFacturaBs: montoUsd * bcvRate,
             signo: '+',
             badgeColor: 'bg-blue-100 text-blue-800 border-blue-300',
-            impacto: 'Ingreso de Efectivo'
+            explicacion: `Pago o abono de $${montoUsd.toFixed(2)} recibido de "${clienteNombre}" para reducir su deuda fiada. Suma dinero real a tu caja sin volver a descontar productos del inventario.`
           });
         }
       }
 
-      // Mapear pagos a proveedores sincronizados (PagosAProveedores)
+      // 4. Mapear PAGOS A PROVEEDORES (Solo flujo de caja: abono/pago registrado en Proveedores, NO ingresa stock)
       for (const p of pagos) {
-        const montoUsd = Number(p.monto) || 0;
+        const montoUsd = Number(p.monto ?? p.Monto ?? 0) || 0;
         if (montoUsd > 0) {
+          const fechaPago = p.fecha || p.Fecha || 'Reciente';
+          const provNombre = p.proveedor || p.Proveedor || 'Proveedor Registrado';
+          const pagoId = p.uuid || p.id || p.IDPago || p.IDAbono || '';
           movements.push({
-            id: `p-${p.uuid || p.id}`,
-            tipo: 'PAGO PROV',
-            subtipo: 'Pago a Proveedor',
-            fecha: p.fecha || 'Reciente',
-            timestamp: new Date(p.fecha || Date.now()).getTime(),
-            comprobante: `#PG-${String(p.uuid || p.id || '').substring(0, 6)}`,
-            tercero: p.proveedor || 'Proveedor Registrado',
-            rolTercero: 'Pago Proveedor',
-            montoUsd,
-            montoBs: montoUsd * bcvRate,
+            id: `p-${pagoId}`,
+            categoria: 'pagos_prov',
+            tipo: 'PAGO A PROVEEDOR',
+            subtipo: 'Abono o pago de cuenta (Módulo Proveedores)',
+            fecha: fechaPago,
+            timestamp: parseTimestamp(fechaPago),
+            comprobante: `#PG-${String(pagoId).substring(0, 6)}`,
+            tercero: provNombre,
+            rolTercero: 'Proveedor (Cuenta)',
+            detalles: [],
+            productosResumen: 'Pago / abono de deuda a proveedor',
+            totalUnidades: 0,
+            stockDelta: 0,
+            afectaStock: false,
+            isFiado: false,
+            montoFacturaUsd: montoUsd,
+            inicialUsd: montoUsd,
+            pendienteUsd: 0,
+            montoCajaUsd: montoUsd,
+            montoCajaBs: montoUsd * bcvRate,
+            montoFacturaBs: montoUsd * bcvRate,
             signo: '-',
-            badgeColor: 'bg-amber-100 text-amber-900 border-amber-300',
-            impacto: 'Egreso a Proveedor'
+            badgeColor: 'bg-purple-100 text-purple-900 border-purple-300',
+            explicacion: `Pago directo de $${montoUsd.toFixed(2)} entregado a "${provNombre}" desde el módulo Proveedores (para abonar facturas pendientes o cuentas por pagar). Sale de caja, pero NO ingresa mercancía nueva al stock.`
           });
         }
       }
@@ -182,6 +348,17 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   useEffect(() => {
     fetchStock();
     fetchKardexData();
+
+    const handleRefresh = () => {
+      fetchStock();
+      fetchKardexData();
+    };
+    window.addEventListener('optimus:inventory_updated', handleRefresh);
+    window.addEventListener('optimus:data_updated', handleRefresh);
+    return () => {
+      window.removeEventListener('optimus:inventory_updated', handleRefresh);
+      window.removeEventListener('optimus:data_updated', handleRefresh);
+    };
   }, []);
 
   const handleAddStock = async (prod, amount) => {
@@ -268,26 +445,56 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     return stock <= min * 1.5;
   }).length;
 
-  // Filtrado de Kardex
-  const filteredKardex = kardexMovements.filter(m => {
-    if (kardexFilter === 'ventas' && m.tipo !== 'VENTA' && m.tipo !== 'ABONO') return false;
-    if (kardexFilter === 'compras' && m.tipo !== 'COMPRA' && m.tipo !== 'PAGO PROV') return false;
+  // Conteos por categoría para filtros del Kardex
+  const kardexCounts = {
+    todos: kardexMovements.length,
+    ventas: kardexMovements.filter((m) => m.categoria === 'ventas').length,
+    abonos: kardexMovements.filter((m) => m.categoria === 'abonos').length,
+    compras: kardexMovements.filter((m) => m.categoria === 'compras').length,
+    pagos_prov: kardexMovements.filter((m) => m.categoria === 'pagos_prov').length,
+  };
+
+  // Filtrado de Kardex (incluye búsqueda por nombre de producto)
+  const filteredKardex = kardexMovements.filter((m) => {
+    if (kardexFilter !== 'todos' && m.categoria !== kardexFilter) return false;
     if (kardexSearch) {
       const term = kardexSearch.toLowerCase();
+      const matchesProduct = Array.isArray(m.detalles) && m.detalles.some((d) =>
+        String(d.producto || '').toLowerCase().includes(term)
+      );
       return (
-        m.tercero.toLowerCase().includes(term) ||
-        m.comprobante.toLowerCase().includes(term) ||
-        m.fecha.toLowerCase().includes(term) ||
-        (m.subtipo || '').toLowerCase().includes(term)
+        matchesProduct ||
+        String(m.productosResumen || '').toLowerCase().includes(term) ||
+        String(m.tercero || '').toLowerCase().includes(term) ||
+        String(m.comprobante || '').toLowerCase().includes(term) ||
+        String(m.fecha || '').toLowerCase().includes(term) ||
+        String(m.tipo || '').toLowerCase().includes(term) ||
+        String(m.subtipo || '').toLowerCase().includes(term)
       );
     }
     return true;
   });
 
-  // Métricas del Kardex
-  const totalVentasUsd = kardexMovements.filter(m => m.tipo === 'VENTA').reduce((a, b) => a + b.montoUsd, 0);
-  const totalComprasUsd = kardexMovements.filter(m => m.tipo === 'COMPRA').reduce((a, b) => a + b.montoUsd, 0);
-  const balanceNetoUsd = totalVentasUsd - totalComprasUsd;
+  // Métricas reales del Kardex (evita doble conteo en ventas fiadas + abonos)
+  const ventasMovs = kardexMovements.filter((m) => m.categoria === 'ventas');
+  const abonosMovs = kardexMovements.filter((m) => m.categoria === 'abonos');
+  const comprasMovs = kardexMovements.filter((m) => m.categoria === 'compras');
+  const pagosProvMovs = kardexMovements.filter((m) => m.categoria === 'pagos_prov');
+
+  const ingresosVentasCajaUsd = ventasMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
+  const totalAbonosUsd = abonosMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
+  const ingresosCajaUsd = ingresosVentasCajaUsd + totalAbonosUsd;
+
+  const totalFiadoEmitidoUsd = ventasMovs.reduce((a, b) => a + b.pendienteUsd, 0);
+  const porCobrarUsd = Math.max(0, totalFiadoEmitidoUsd - totalAbonosUsd);
+
+  const totalComprasCajaUsd = comprasMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
+  const totalPagosProvUsd = pagosProvMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
+  const egresosCajaUsd = totalComprasCajaUsd + totalPagosProvUsd;
+
+  const balanceNetoUsd = ingresosCajaUsd - egresosCajaUsd;
+  const unidadesVendidas = ventasMovs.reduce((a, b) => a + (Number(b.totalUnidades) || 0), 0);
+  const unidadesCompradas = comprasMovs.reduce((a, b) => a + (Number(b.totalUnidades) || 0), 0);
 
   return (
     <div className="space-y-6">
@@ -526,56 +733,79 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         </div>
       )}
 
-      {/* VISTA 2: KARDEX DE MOVIMIENTOS (VENTAS E INGRESOS) */}
+      {/* VISTA 2: KARDEX DE MOVIMIENTOS (PRODUCTOS, VENTAS Y FLUJO DE CAJA) */}
       {activeTab === 'kardex' && (
         <div className="space-y-4">
           
           {/* Métricas Principales del Kardex */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             
-            {/* Card 1: Ingresos por Ventas */}
+            {/* Card 1: Ingresos Reales en Caja */}
             <div className="p-4 bg-gradient-to-br from-emerald-50 via-white to-white rounded-3xl border border-emerald-200 shadow-xs">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                  Total Ingresos (Ventas)
+                  Ingresos en Caja
                 </span>
                 <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-xs">
                   <ArrowUpRight className="w-4 h-4" />
                 </div>
               </div>
               <div className="text-lg font-mono font-extrabold text-slate-900">
-                ${totalVentasUsd.toFixed(2)}
+                ${ingresosCajaUsd.toFixed(2)}
               </div>
               <div className="text-[11px] font-mono font-bold text-emerald-800 mt-0.5">
-                Bs. {(totalVentasUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                Bs. {(ingresosCajaUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+              </div>
+              <div className="mt-2 pt-2 border-t border-emerald-100/80 flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="text-slate-500 font-medium">
+                  Ventas: <strong className="text-slate-700">${ingresosVentasCajaUsd.toFixed(2)}</strong>
+                </span>
+                <span className="text-slate-300">•</span>
+                <span className="text-blue-700 font-medium">
+                  Abonos: <strong>${totalAbonosUsd.toFixed(2)}</strong>
+                </span>
+                {porCobrarUsd > 0.009 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold">
+                    Por cobrar: ${porCobrarUsd.toFixed(2)}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Card 2: Egresos por Compras */}
+            {/* Card 2: Egresos Reales de Caja */}
             <div className="p-4 bg-gradient-to-br from-rose-50 via-white to-white rounded-3xl border border-rose-200 shadow-xs">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-rose-800">
-                  Total Compras (Mercancía)
+                  Egresos de Caja
                 </span>
                 <div className="w-8 h-8 rounded-xl bg-rose-500 text-white flex items-center justify-center shadow-xs">
                   <ArrowDownLeft className="w-4 h-4" />
                 </div>
               </div>
               <div className="text-lg font-mono font-extrabold text-slate-900">
-                ${totalComprasUsd.toFixed(2)}
+                ${egresosCajaUsd.toFixed(2)}
               </div>
               <div className="text-[11px] font-mono font-bold text-rose-800 mt-0.5">
-                Bs. {(totalComprasUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                Bs. {(egresosCajaUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+              </div>
+              <div className="mt-2 pt-2 border-t border-rose-100/80 flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="text-slate-500 font-medium">
+                  Compras: <strong className="text-slate-700">${totalComprasCajaUsd.toFixed(2)}</strong>
+                </span>
+                <span className="text-slate-300">•</span>
+                <span className="text-purple-700 font-medium">
+                  Pagos Prov.: <strong>${totalPagosProvUsd.toFixed(2)}</strong>
+                </span>
               </div>
             </div>
 
-            {/* Card 3: Balance Neto */}
+            {/* Card 3: Balance Neto Real */}
             <div className={`p-4 bg-gradient-to-br from-white to-slate-50 rounded-3xl border shadow-xs ${
               balanceNetoUsd >= 0 ? 'border-emerald-200' : 'border-rose-200'
             }`}>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  Balance Neto en Caja
+                  Balance Neto Real
                 </span>
                 <div className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shadow-xs ${
                   balanceNetoUsd >= 0 ? 'bg-emerald-600' : 'bg-rose-600'
@@ -589,80 +819,182 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               <div className="text-[11px] font-mono font-bold text-slate-500 mt-0.5">
                 Bs. {(balanceNetoUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
               </div>
+              <div className="mt-2 pt-2 border-t border-slate-100 text-[10px] text-slate-500 font-medium">
+                Efectivo cobrado menos pagado
+              </div>
             </div>
 
-            {/* Card 4: Total de Registros */}
+            {/* Card 4: Flujo de Unidades */}
             <div className="p-4 bg-gradient-to-br from-blue-50 via-white to-white rounded-3xl border border-blue-200 shadow-xs">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-blue-800">
-                  Movimientos Kardex
+                  Flujo de Mercancía
                 </span>
                 <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
-                  <FileText className="w-4 h-4" />
+                  <Package className="w-4 h-4" />
                 </div>
               </div>
-              <div className="text-lg font-mono font-extrabold text-slate-900">
-                {kardexMovements.length}
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-base font-mono font-extrabold text-amber-700" title="Unidades salidas por ventas">
+                  -{unidadesVendidas} <span className="text-[10px] font-sans font-bold">vend.</span>
+                </span>
+                <span className="text-slate-300">/</span>
+                <span className="text-base font-mono font-extrabold text-emerald-700" title="Unidades entradas por compras">
+                  +{unidadesCompradas} <span className="text-[10px] font-sans font-bold">comp.</span>
+                </span>
               </div>
-              <div className="text-[11px] text-blue-700 font-medium mt-0.5">
-                Movimientos registrados
+              <div className="text-[11px] text-blue-700 font-semibold mt-0.5">
+                {kardexMovements.length} movimientos en total
+              </div>
+              <div className="mt-2 pt-2 border-t border-blue-100/80 text-[10px] text-slate-500 font-medium">
+                Haz clic en cualquier fila para ver factura
               </div>
             </div>
 
           </div>
 
+          {/* Guía Visual Colapsable (Explica cada tipo de movimiento claramente) */}
+          <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => setShowKardexGuide((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                <Info className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>¿Qué significa cada movimiento en el Kardex?</span>
+                <span className="hidden sm:inline text-[11px] font-normal text-slate-500">
+                  (Diferencia entre Ventas Fiadas, Abonos, Compras y Pagos a Proveedores)
+                </span>
+              </div>
+              <span className="text-[11px] font-bold text-blue-600 shrink-0">
+                {showKardexGuide ? 'Ocultar guía' : 'Ver guía'}
+              </span>
+            </button>
+
+            {showKardexGuide && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3 pt-3 border-t border-slate-200/80 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-white border border-emerald-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-extrabold text-emerald-800">
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    <span>Venta / Venta Fiada</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    Descuenta unidades del stock. Si es <strong>Fiada</strong>, solo suma a caja la inicial pagada (no el total) para no duplicar cuando el cliente abone después.
+                  </p>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white border border-blue-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-extrabold text-blue-800">
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>Abono Cliente</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    Dinero que te entrega un cliente para pagar una deuda de la libreta. <strong>Suma a caja</strong>, pero <strong>no mueve stock</strong>.
+                  </p>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white border border-rose-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-extrabold text-rose-800">
+                    <ArrowDownLeft className="w-3.5 h-3.5" />
+                    <span>Compra</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    Factura de reposición de mercancía registrada en <em>Compras</em>. <strong>Suma unidades al stock</strong> y descuenta lo pagado de caja.
+                  </p>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white border border-purple-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-extrabold text-purple-900">
+                    <Wallet className="w-3.5 h-3.5" />
+                    <span>Pago a Proveedor</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    Abono o pago directo registrado en <em>Proveedores</em> para saldar una cuenta pendiente. <strong>Sale dinero de caja</strong>, pero <strong>no agrega stock</strong>.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Filtros del Kardex */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs">
             
-            {/* Botones de filtro de tipo */}
-            <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0">
+            {/* Botones de filtro por categoría */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
               <button
                 type="button"
                 onClick={() => setKardexFilter('todos')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
                   kardexFilter === 'todos'
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                Todos ({kardexMovements.length})
+                Todos ({kardexCounts.todos})
               </button>
 
               <button
                 type="button"
                 onClick={() => setKardexFilter('ventas')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
                   kardexFilter === 'ventas'
                     ? 'bg-emerald-600 text-white shadow-xs'
                     : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
                 }`}
               >
                 <ArrowUpRight className="w-3.5 h-3.5" />
-                <span>Solo Ventas / Ingresos</span>
+                <span>Ventas ({kardexCounts.ventas})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setKardexFilter('abonos')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                  kardexFilter === 'abonos'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
+                }`}
+              >
+                <Banknote className="w-3.5 h-3.5" />
+                <span>Abonos ({kardexCounts.abonos})</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setKardexFilter('compras')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
                   kardexFilter === 'compras'
                     ? 'bg-rose-600 text-white shadow-xs'
                     : 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'
                 }`}
               >
                 <ArrowDownLeft className="w-3.5 h-3.5" />
-                <span>Solo Compras / Egresos</span>
+                <span>Compras ({kardexCounts.compras})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setKardexFilter('pagos_prov')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                  kardexFilter === 'pagos_prov'
+                    ? 'bg-purple-600 text-white shadow-xs'
+                    : 'bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100'
+                }`}
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Pagos a Prov. ({kardexCounts.pagos_prov})</span>
               </button>
             </div>
 
             {/* Input de búsqueda del Kardex */}
-            <div className="relative w-full sm:w-72">
+            <div className="relative w-full lg:w-72 shrink-0">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={kardexSearch}
                 onChange={(e) => setKardexSearch(e.target.value)}
-                placeholder="Buscar por cliente, proveedor o ticket..."
+                placeholder="Buscar producto, cliente, proveedor o #ticket..."
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
               />
             </div>
@@ -679,62 +1011,199 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               <div className="p-12 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-2">
                 <FileText className="w-8 h-8 text-slate-300" />
                 <p className="font-bold text-slate-700 text-sm">No se encontraron movimientos registrados</p>
-                <p className="text-slate-400">Registra ventas o compras para que aparezcan en el historial del Kardex.</p>
+                <p className="text-slate-400">Prueba cambiando el filtro o registra ventas y compras para verlas aquí.</p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
                     <tr>
-                      <th className="py-3.5 px-5">Fecha / Hora</th>
-                      <th className="py-3.5 px-4">Operación</th>
-                      <th className="py-3.5 px-4">Comprobante</th>
-                      <th className="py-3.5 px-4">Cliente / Proveedor</th>
-                      <th className="py-3.5 px-4">Impacto de Inventario</th>
-                      <th className="py-3.5 px-4">Monto USD ($)</th>
-                      <th className="py-3.5 px-5 text-right">Equivalente BCV</th>
+                      <th className="py-3.5 px-4">Fecha / Ticket</th>
+                      <th className="py-3.5 px-3">Operación</th>
+                      <th className="py-3.5 px-4">Producto(s) / Detalle</th>
+                      <th className="py-3.5 px-3">Cliente / Proveedor</th>
+                      <th className="py-3.5 px-3">Stock</th>
+                      <th className="py-3.5 px-4 text-right">Movimiento Caja ($)</th>
+                      <th className="py-3.5 px-4 text-right">Equiv. BCV</th>
+                      <th className="py-3.5 px-3 text-right">Ver</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredKardex.map((m) => {
-                      const isVenta = m.tipo === 'VENTA' || m.tipo === 'ABONO';
+                      const isIngreso = m.categoria === 'ventas' || m.categoria === 'abonos';
+                      const visibleDetalles = Array.isArray(m.detalles) ? m.detalles.slice(0, 2) : [];
+                      const extraCount = Array.isArray(m.detalles) && m.detalles.length > 2 ? m.detalles.length - 2 : 0;
+
+                      const renderOpIcon = () => {
+                        if (m.categoria === 'abonos') return <Banknote className="w-3.5 h-3.5" />;
+                        if (m.categoria === 'pagos_prov') return <Wallet className="w-3.5 h-3.5" />;
+                        if (m.categoria === 'compras') return <ArrowDownLeft className="w-3.5 h-3.5" />;
+                        return <ArrowUpRight className="w-3.5 h-3.5" />;
+                      };
 
                       return (
-                        <tr key={m.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-3.5 px-5 font-mono text-[11px] text-slate-500">
-                            {m.fecha}
+                        <tr
+                          key={m.id}
+                          onClick={() => setSelectedMovement(m)}
+                          className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
+                        >
+                          {/* Fecha y Comprobante */}
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span className="font-mono font-extrabold text-blue-600 block">
+                              {m.comprobante}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {m.fecha}
+                            </span>
                           </td>
-                          <td className="py-3.5 px-4">
+
+                          {/* Tipo de Operación */}
+                          <td className="py-3.5 px-3 whitespace-nowrap">
                             <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${m.badgeColor}`}>
-                              {isVenta ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownLeft className="w-3.5 h-3.5" />}
+                              {renderOpIcon()}
                               <span>{m.tipo}</span>
                             </span>
                           </td>
-                          <td className="py-3.5 px-4 font-mono font-bold text-blue-600">
-                            {m.comprobante}
+
+                          {/* Producto(s) / Concepto */}
+                          <td className="py-3.5 px-4 min-w-[220px] max-w-[300px]">
+                            {m.afectaStock ? (
+                              visibleDetalles.length > 0 ? (
+                                <div className="space-y-1">
+                                  {visibleDetalles.map((d, idx) => (
+                                    <div key={idx} className="flex items-center gap-1.5 text-xs">
+                                      <span className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-extrabold shrink-0 ${
+                                        m.categoria === 'ventas'
+                                          ? 'bg-amber-100 text-amber-900'
+                                          : 'bg-emerald-100 text-emerald-900'
+                                      }`}>
+                                        {d.cantidad}x
+                                      </span>
+                                      <span className="font-semibold text-slate-900 truncate" title={d.producto}>
+                                        {d.producto}
+                                      </span>
+                                    </div>
+                                  ))}
+                                  {extraCount > 0 && (
+                                    <span className="inline-block text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
+                                      +{extraCount} {extraCount === 1 ? 'producto más' : 'productos más'}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <div>
+                                  <span className="font-semibold text-slate-800 block truncate" title={m.productosResumen}>
+                                    {m.productosResumen}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">{m.subtipo}</span>
+                                </div>
+                              )
+                            ) : (
+                              <div>
+                                <span className="font-semibold text-slate-800 block">
+                                  {m.productosResumen}
+                                </span>
+                                <span className="text-[10px] text-slate-500">
+                                  {m.categoria === 'abonos'
+                                    ? 'Cobro en libreta · No descuenta stock'
+                                    : 'Pago directo en Proveedores · No suma stock'}
+                                </span>
+                              </div>
+                            )}
                           </td>
-                          <td className="py-3.5 px-4">
-                            <span className="font-bold text-slate-900 block">{m.tercero}</span>
+
+                          {/* Tercero */}
+                          <td className="py-3.5 px-3 whitespace-nowrap">
+                            <span className="font-bold text-slate-900 block max-w-[150px] truncate" title={m.tercero}>
+                              {m.tercero}
+                            </span>
                             <span className="text-[10px] text-slate-400">{m.rolTercero}</span>
                           </td>
-                          <td className="py-3.5 px-4">
-                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold ${
-                              isVenta 
-                                ? 'bg-amber-50 text-amber-900 border border-amber-200' 
-                                : 'bg-blue-50 text-blue-900 border border-blue-200'
-                            }`}>
-                              {m.impacto}
-                            </span>
+
+                          {/* Impacto en Stock */}
+                          <td className="py-3.5 px-3 whitespace-nowrap">
+                            {m.afectaStock ? (
+                              m.stockDelta < 0 ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono font-extrabold bg-amber-50 text-amber-900 border border-amber-200">
+                                  {m.stockDelta} uds
+                                </span>
+                              ) : m.stockDelta > 0 ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  +{m.stockDelta} uds
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                  {m.categoria === 'ventas' ? 'Salida stock' : 'Entrada stock'}
+                                </span>
+                              )
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200/80">
+                                Solo caja
+                              </span>
+                            )}
                           </td>
-                          <td className="py-3.5 px-4">
-                            <span className={`font-mono font-extrabold text-sm ${
-                              isVenta ? 'text-emerald-700' : 'text-rose-700'
-                            }`}>
-                              {m.signo}${m.montoUsd.toFixed(2)}
-                            </span>
+
+                          {/* Movimiento Real en Caja ($) */}
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            {m.isFiado ? (
+                              <div className="flex flex-col items-end">
+                                <span className={`font-mono font-extrabold text-sm ${
+                                  m.montoCajaUsd > 0
+                                    ? (isIngreso ? 'text-emerald-700' : 'text-rose-700')
+                                    : 'text-slate-500'
+                                }`}>
+                                  {m.montoCajaUsd > 0
+                                    ? `${m.signo}$${m.montoCajaUsd.toFixed(2)}`
+                                    : '$0.00 caja'}
+                                </span>
+                                <span className="text-[10px] font-mono font-bold text-amber-700">
+                                  Fact. ${m.montoFacturaUsd.toFixed(2)} · Pend. ${m.pendienteUsd.toFixed(2)}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col items-end">
+                                <span className={`font-mono font-extrabold text-sm ${
+                                  m.categoria === 'abonos'
+                                    ? 'text-blue-700'
+                                    : m.categoria === 'pagos_prov'
+                                      ? 'text-purple-800'
+                                      : isIngreso
+                                        ? 'text-emerald-700'
+                                        : 'text-rose-700'
+                                }`}>
+                                  {m.signo}${m.montoCajaUsd.toFixed(2)}
+                                </span>
+                                <span className="text-[10px] text-slate-400">
+                                  {m.categoria === 'abonos'
+                                    ? 'Abono a deuda'
+                                    : m.categoria === 'pagos_prov'
+                                      ? 'Egreso proveedor'
+                                      : m.categoria === 'ventas'
+                                        ? 'Contado'
+                                        : 'Pagado'}
+                                </span>
+                              </div>
+                            )}
                           </td>
-                          <td className="py-3.5 px-5 text-right font-mono font-bold text-slate-800">
-                            Bs. {m.montoBs.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+
+                          {/* Equivalente BCV */}
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-700 whitespace-nowrap">
+                            Bs. {(m.montoCajaUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+
+                          {/* Botón Ver Detalle */}
+                          <td className="py-3.5 px-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedMovement(m);
+                              }}
+                              className="p-1.5 rounded-xl text-slate-400 group-hover:text-blue-700 group-hover:bg-blue-100/70 transition-colors cursor-pointer"
+                              title="Ver detalle completo del movimiento"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
                           </td>
                         </tr>
                       );
@@ -745,6 +1214,196 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             )}
           </div>
 
+        </div>
+      )}
+
+      {/* Modal de Detalle Completo del Movimiento Kardex */}
+      {selectedMovement && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => setSelectedMovement(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 max-w-md w-full relative shadow-2xl text-xs space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header Modal */}
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
+                  selectedMovement.categoria === 'ventas'
+                    ? (selectedMovement.isFiado ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white')
+                    : selectedMovement.categoria === 'abonos'
+                      ? 'bg-blue-600 text-white'
+                      : selectedMovement.categoria === 'pagos_prov'
+                        ? 'bg-purple-600 text-white'
+                        : 'bg-rose-600 text-white'
+                }`}>
+                  {selectedMovement.categoria === 'abonos' ? (
+                    <Banknote className="w-5 h-5" />
+                  ) : selectedMovement.categoria === 'pagos_prov' ? (
+                    <Wallet className="w-5 h-5" />
+                  ) : selectedMovement.categoria === 'compras' ? (
+                    <Truck className="w-5 h-5" />
+                  ) : (
+                    <Receipt className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {selectedMovement.comprobante}
+                    </h3>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${selectedMovement.badgeColor}`}>
+                      {selectedMovement.tipo}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
+                    <Clock className="w-3 h-3" />
+                    <span>{selectedMovement.fecha}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedMovement(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Info Tercero y Stock */}
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-semibold">{selectedMovement.rolTercero}:</span>
+                <span className="font-extrabold text-slate-900">{selectedMovement.tercero}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-semibold">Impacto en Inventario:</span>
+                {selectedMovement.afectaStock ? (
+                  <span className={`font-mono font-extrabold ${
+                    selectedMovement.stockDelta < 0 ? 'text-amber-800' : 'text-emerald-700'
+                  }`}>
+                    {selectedMovement.stockDelta < 0
+                      ? `${selectedMovement.stockDelta} unidades (Salida)`
+                      : selectedMovement.stockDelta > 0
+                        ? `+${selectedMovement.stockDelta} unidades (Entrada)`
+                        : (selectedMovement.categoria === 'ventas' ? 'Salida de mercancía' : 'Entrada de mercancía')}
+                  </span>
+                ) : (
+                  <span className="font-bold text-slate-600">No modifica stock (Solo flujo de caja)</span>
+                )}
+              </div>
+            </div>
+
+            {/* Desglose de Productos (para Ventas y Compras) */}
+            {selectedMovement.afectaStock && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5 text-blue-600" />
+                    <span>
+                      {selectedMovement.categoria === 'ventas' ? 'Productos Vendidos' : 'Productos Comprados'}
+                    </span>
+                  </h4>
+                  {selectedMovement.totalUnidades > 0 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-mono text-[10px] font-extrabold">
+                      {selectedMovement.totalUnidades} {selectedMovement.totalUnidades === 1 ? 'unidad' : 'unidades'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 bg-white overflow-hidden">
+                  {Array.isArray(selectedMovement.detalles) && selectedMovement.detalles.length > 0 ? (
+                    selectedMovement.detalles.map((d, idx) => (
+                      <div key={idx} className="p-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <span className="font-bold text-slate-900 block truncate">{d.producto}</span>
+                          <span className="text-[10px] text-slate-500 font-mono">
+                            {d.cantidad} uds × ${Number(d.precio || 0).toFixed(2)}
+                          </span>
+                        </div>
+                        <span className="font-mono font-extrabold text-slate-900 text-sm shrink-0">
+                          ${Number(d.total || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="p-4 text-center text-slate-500">
+                      <p className="font-semibold text-slate-700">{selectedMovement.productosResumen}</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        Este registro no incluye desglose por ítem individual.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Resumen Financiero */}
+            <div className="p-3.5 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 to-white space-y-2">
+              {selectedMovement.isFiado ? (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600 font-semibold">Total de la Factura:</span>
+                    <span className="font-mono font-bold text-slate-900">${selectedMovement.montoFacturaUsd.toFixed(2)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-emerald-700 font-semibold">Pagado al momento (Caja):</span>
+                    <span className="font-mono font-extrabold text-emerald-700">
+                      {selectedMovement.inicialUsd > 0 ? `+$${selectedMovement.inicialUsd.toFixed(2)}` : '$0.00'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-amber-800 font-semibold">Saldo Fiado / Pendiente:</span>
+                    <span className="font-mono font-extrabold text-amber-800">${selectedMovement.pendienteUsd.toFixed(2)}</span>
+                  </div>
+                  {/* Barra de progreso del pago inicial */}
+                  <div className="pt-1">
+                    <div className="w-full h-2 rounded-full bg-amber-100 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 rounded-full transition-all"
+                        style={{
+                          width: `${selectedMovement.montoFacturaUsd > 0 ? Math.min(100, (selectedMovement.inicialUsd / selectedMovement.montoFacturaUsd) * 100) : 0}%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600 font-semibold">Movimiento en Caja:</span>
+                  <div className="text-right">
+                    <span className="font-mono font-extrabold text-base text-slate-900 block">
+                      {selectedMovement.signo}${selectedMovement.montoCajaUsd.toFixed(2)} USD
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-slate-500">
+                      Bs. {(selectedMovement.montoCajaUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Nota explicativa contextual */}
+            {selectedMovement.explicacion && (
+              <div className="p-3 rounded-2xl bg-blue-50/80 border border-blue-200/80 text-[11px] text-blue-950 flex items-start gap-2 leading-relaxed">
+                <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <span>{selectedMovement.explicacion}</span>
+              </div>
+            )}
+
+            <div className="pt-2 flex justify-end border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setSelectedMovement(null)}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold transition-colors cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
