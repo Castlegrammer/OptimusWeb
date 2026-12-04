@@ -16,7 +16,6 @@ import {
   Edit2,
   Package,
   Receipt,
-  Wallet,
   Truck,
   Info,
   Eye,
@@ -47,7 +46,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   // Estados para Kardex
   const [kardexMovements, setKardexMovements] = useState([]);
   const [kardexLoading, setKardexLoading] = useState(false);
-  const [kardexFilter, setKardexFilter] = useState('todos'); // 'todos' | 'ventas' | 'abonos' | 'compras' | 'pagos_prov'
+  const [kardexFilter, setKardexFilter] = useState('todos'); // 'todos' | 'ventas' | 'abonos' | 'compras'
   const [kardexSearch, setKardexSearch] = useState('');
   const [selectedMovement, setSelectedMovement] = useState(null);
   const [showKardexGuide, setShowKardexGuide] = useState(false);
@@ -107,24 +106,17 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       const purchases = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
       const syncData = (syncRes.status === 'fulfilled' && syncRes.value?.data) ? syncRes.value.data : {};
 
-      // Extraer abonos y pagos desde sync/pull (con fallback seguro si viene vacío)
+      // Extraer abonos desde sync/pull (con fallback seguro si viene vacío)
       let abonos = Array.isArray(syncData.abonos_clientes)
         ? syncData.abonos_clientes.filter((a) => Number(a.eliminado ?? a.Eliminado ?? 0) !== 1)
         : [];
-      let pagos = Array.isArray(syncData.pagos_proveedores)
-        ? syncData.pagos_proveedores.filter((p) => Number(p.eliminado ?? p.Eliminado ?? 0) !== 1)
-        : [];
 
       if (syncRes.status !== 'fulfilled') {
-        const [abonosFallback, pagosFallback] = await Promise.allSettled([
-          api.abonosClientes.getAll(),
-          api.pagosProveedores.getAll()
+        const [abonosFallback] = await Promise.allSettled([
+          api.abonosClientes.getAll()
         ]);
         if (abonosFallback.status === 'fulfilled' && Array.isArray(abonosFallback.value)) {
           abonos = abonosFallback.value;
-        }
-        if (pagosFallback.status === 'fulfilled' && Array.isArray(pagosFallback.value)) {
-          pagos = pagosFallback.value;
         }
       }
 
@@ -299,42 +291,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         }
       }
 
-      // 4. Mapear PAGOS A PROVEEDORES (Solo flujo de caja: abono/pago registrado en Proveedores, NO ingresa stock)
-      for (const p of pagos) {
-        const montoUsd = Number(p.monto ?? p.Monto ?? 0) || 0;
-        if (montoUsd > 0) {
-          const fechaPago = p.fecha || p.Fecha || 'Reciente';
-          const provNombre = p.proveedor || p.Proveedor || 'Proveedor Registrado';
-          const pagoId = p.uuid || p.id || p.IDPago || p.IDAbono || '';
-          movements.push({
-            id: `p-${pagoId}`,
-            categoria: 'pagos_prov',
-            tipo: 'PAGO A PROVEEDOR',
-            subtipo: 'Abono o pago de cuenta (Módulo Proveedores)',
-            fecha: fechaPago,
-            timestamp: parseTimestamp(fechaPago),
-            comprobante: `#PG-${String(pagoId).substring(0, 6)}`,
-            tercero: provNombre,
-            rolTercero: 'Proveedor (Cuenta)',
-            detalles: [],
-            productosResumen: 'Pago / abono de deuda a proveedor',
-            totalUnidades: 0,
-            stockDelta: 0,
-            afectaStock: false,
-            isFiado: false,
-            montoFacturaUsd: montoUsd,
-            inicialUsd: montoUsd,
-            pendienteUsd: 0,
-            montoCajaUsd: montoUsd,
-            montoCajaBs: montoUsd * bcvRate,
-            montoFacturaBs: montoUsd * bcvRate,
-            signo: '-',
-            badgeColor: 'bg-purple-100 text-purple-900 border-purple-300',
-            explicacion: `Pago directo de $${montoUsd.toFixed(2)} entregado a "${provNombre}" desde el módulo Proveedores (para abonar facturas pendientes o cuentas por pagar). Sale de caja, pero NO ingresa mercancía nueva al stock.`
-          });
-        }
-      }
-
       // Ordenar por fecha cronológica descendente (más recientes primero)
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
@@ -451,7 +407,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     ventas: kardexMovements.filter((m) => m.categoria === 'ventas').length,
     abonos: kardexMovements.filter((m) => m.categoria === 'abonos').length,
     compras: kardexMovements.filter((m) => m.categoria === 'compras').length,
-    pagos_prov: kardexMovements.filter((m) => m.categoria === 'pagos_prov').length,
   };
 
   // Filtrado de Kardex (incluye búsqueda por nombre de producto)
@@ -479,7 +434,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const ventasMovs = kardexMovements.filter((m) => m.categoria === 'ventas');
   const abonosMovs = kardexMovements.filter((m) => m.categoria === 'abonos');
   const comprasMovs = kardexMovements.filter((m) => m.categoria === 'compras');
-  const pagosProvMovs = kardexMovements.filter((m) => m.categoria === 'pagos_prov');
 
   const ingresosVentasCajaUsd = ventasMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
   const totalAbonosUsd = abonosMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
@@ -489,8 +443,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const porCobrarUsd = Math.max(0, totalFiadoEmitidoUsd - totalAbonosUsd);
 
   const totalComprasCajaUsd = comprasMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
-  const totalPagosProvUsd = pagosProvMovs.reduce((a, b) => a + b.montoCajaUsd, 0);
-  const egresosCajaUsd = totalComprasCajaUsd + totalPagosProvUsd;
+  const egresosCajaUsd = totalComprasCajaUsd;
 
   const balanceNetoUsd = ingresosCajaUsd - egresosCajaUsd;
   const unidadesVendidas = ventasMovs.reduce((a, b) => a + (Number(b.totalUnidades) || 0), 0);
@@ -788,14 +741,8 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               <div className="text-[11px] font-mono font-bold text-rose-800 mt-0.5">
                 Bs. {(egresosCajaUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
               </div>
-              <div className="mt-2 pt-2 border-t border-rose-100/80 flex flex-wrap items-center gap-1.5 text-[10px]">
-                <span className="text-slate-500 font-medium">
-                  Compras: <strong className="text-slate-700">${totalComprasCajaUsd.toFixed(2)}</strong>
-                </span>
-                <span className="text-slate-300">•</span>
-                <span className="text-purple-700 font-medium">
-                  Pagos Prov.: <strong>${totalPagosProvUsd.toFixed(2)}</strong>
-                </span>
+              <div className="mt-2 pt-2 border-t border-rose-100/80 text-[10px] text-slate-500 font-medium">
+                {comprasMovs.length} {comprasMovs.length === 1 ? 'compra registrada' : 'compras registradas'}
               </div>
             </div>
 
@@ -864,7 +811,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 <Info className="w-4 h-4 text-blue-600 shrink-0" />
                 <span>¿Qué significa cada movimiento en el Kardex?</span>
                 <span className="hidden sm:inline text-[11px] font-normal text-slate-500">
-                  (Diferencia entre Ventas Fiadas, Abonos, Compras y Pagos a Proveedores)
+                  (Diferencia entre Ventas Fiadas, Abonos y Compras)
                 </span>
               </div>
               <span className="text-[11px] font-bold text-blue-600 shrink-0">
@@ -873,7 +820,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             </button>
 
             {showKardexGuide && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3 pt-3 border-t border-slate-200/80 text-[11px]">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-3 pt-3 border-t border-slate-200/80 text-[11px]">
                 <div className="p-2.5 rounded-xl bg-white border border-emerald-200/80 space-y-1">
                   <div className="flex items-center gap-1.5 font-extrabold text-emerald-800">
                     <ArrowUpRight className="w-3.5 h-3.5" />
@@ -901,16 +848,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                   </div>
                   <p className="text-slate-600 leading-relaxed">
                     Factura de reposición de mercancía registrada en <em>Compras</em>. <strong>Suma unidades al stock</strong> y descuenta lo pagado de caja.
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-xl bg-white border border-purple-200/80 space-y-1">
-                  <div className="flex items-center gap-1.5 font-extrabold text-purple-900">
-                    <Wallet className="w-3.5 h-3.5" />
-                    <span>Pago a Proveedor</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    Abono o pago directo registrado en <em>Proveedores</em> para saldar una cuenta pendiente. <strong>Sale dinero de caja</strong>, pero <strong>no agrega stock</strong>.
                   </p>
                 </div>
               </div>
@@ -972,19 +909,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 <ArrowDownLeft className="w-3.5 h-3.5" />
                 <span>Compras ({kardexCounts.compras})</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => setKardexFilter('pagos_prov')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
-                  kardexFilter === 'pagos_prov'
-                    ? 'bg-purple-600 text-white shadow-xs'
-                    : 'bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100'
-                }`}
-              >
-                <Wallet className="w-3.5 h-3.5" />
-                <span>Pagos a Prov. ({kardexCounts.pagos_prov})</span>
-              </button>
             </div>
 
             {/* Input de búsqueda del Kardex */}
@@ -1036,7 +960,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
 
                       const renderOpIcon = () => {
                         if (m.categoria === 'abonos') return <Banknote className="w-3.5 h-3.5" />;
-                        if (m.categoria === 'pagos_prov') return <Wallet className="w-3.5 h-3.5" />;
                         if (m.categoria === 'compras') return <ArrowDownLeft className="w-3.5 h-3.5" />;
                         return <ArrowUpRight className="w-3.5 h-3.5" />;
                       };
@@ -1104,9 +1027,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                                   {m.productosResumen}
                                 </span>
                                 <span className="text-[10px] text-slate-500">
-                                  {m.categoria === 'abonos'
-                                    ? 'Cobro en libreta · No descuenta stock'
-                                    : 'Pago directo en Proveedores · No suma stock'}
+                                  Cobro en libreta · No descuenta stock
                                 </span>
                               </div>
                             )}
@@ -1165,22 +1086,18 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                                 <span className={`font-mono font-extrabold text-sm ${
                                   m.categoria === 'abonos'
                                     ? 'text-blue-700'
-                                    : m.categoria === 'pagos_prov'
-                                      ? 'text-purple-800'
-                                      : isIngreso
-                                        ? 'text-emerald-700'
-                                        : 'text-rose-700'
+                                    : isIngreso
+                                      ? 'text-emerald-700'
+                                      : 'text-rose-700'
                                 }`}>
                                   {m.signo}${m.montoCajaUsd.toFixed(2)}
                                 </span>
                                 <span className="text-[10px] text-slate-400">
                                   {m.categoria === 'abonos'
                                     ? 'Abono a deuda'
-                                    : m.categoria === 'pagos_prov'
-                                      ? 'Egreso proveedor'
-                                      : m.categoria === 'ventas'
-                                        ? 'Contado'
-                                        : 'Pagado'}
+                                    : m.categoria === 'ventas'
+                                      ? 'Contado'
+                                      : 'Pagado'}
                                 </span>
                               </div>
                             )}
@@ -1235,14 +1152,10 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                     ? (selectedMovement.isFiado ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white')
                     : selectedMovement.categoria === 'abonos'
                       ? 'bg-blue-600 text-white'
-                      : selectedMovement.categoria === 'pagos_prov'
-                        ? 'bg-purple-600 text-white'
-                        : 'bg-rose-600 text-white'
+                      : 'bg-rose-600 text-white'
                 }`}>
                   {selectedMovement.categoria === 'abonos' ? (
                     <Banknote className="w-5 h-5" />
-                  ) : selectedMovement.categoria === 'pagos_prov' ? (
-                    <Wallet className="w-5 h-5" />
                   ) : selectedMovement.categoria === 'compras' ? (
                     <Truck className="w-5 h-5" />
                   ) : (
