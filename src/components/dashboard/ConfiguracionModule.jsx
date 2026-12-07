@@ -201,18 +201,18 @@ export default function ConfiguracionModule({ bcvRate = 884.75 }) {
             }`}
           >
             {/* Miniatura Visual Oscuro */}
-            <div className="rounded-2xl border overflow-hidden mb-3.5 shadow-2xs" style={{ backgroundColor: '#0b1120', borderColor: '#1e293b' }}>
-              <div className="h-6 px-3 flex items-center justify-between border-b" style={{ backgroundColor: '#111827', borderColor: '#1e293b' }}>
+            <div className="rounded-2xl border overflow-hidden mb-3.5 shadow-2xs" style={{ backgroundColor: '#09090b', borderColor: '#27272a' }}>
+              <div className="h-6 px-3 flex items-center justify-between border-b" style={{ backgroundColor: '#141417', borderColor: '#27272a' }}>
                 <div className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-indigo-400" />
-                  <span className="w-10 h-1.5 rounded-full" style={{ backgroundColor: '#334155' }} />
+                  <span className="w-2 h-2 rounded-full bg-zinc-400" />
+                  <span className="w-10 h-1.5 rounded-full" style={{ backgroundColor: '#3f3f46' }} />
                 </div>
                 <span className="w-8 h-2 rounded-full" style={{ backgroundColor: 'rgba(16,185,129,0.4)' }} />
               </div>
               <div className="p-3 grid grid-cols-3 gap-2">
-                <div className="h-10 rounded-xl border" style={{ backgroundColor: '#111827', borderColor: '#1e293b' }} />
-                <div className="h-10 rounded-xl border" style={{ backgroundColor: '#111827', borderColor: '#1e293b' }} />
-                <div className="h-10 rounded-xl border" style={{ backgroundColor: '#111827', borderColor: '#1e293b' }} />
+                <div className="h-10 rounded-xl border" style={{ backgroundColor: '#141417', borderColor: '#27272a' }} />
+                <div className="h-10 rounded-xl border" style={{ backgroundColor: '#141417', borderColor: '#27272a' }} />
+                <div className="h-10 rounded-xl border" style={{ backgroundColor: '#141417', borderColor: '#27272a' }} />
               </div>
             </div>
 
