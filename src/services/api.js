@@ -1,6 +1,16 @@
 // Servicio API Central para Optimus360 Web App
 import { syncServerClock } from '../utils/subscription';
 import { validateCheckoutUrl } from '../utils/securityGuard';
+import {
+  getCurrentUserKey,
+  getWarehousesLocal,
+  saveWarehousesLocal,
+  getTransfersLocal,
+  saveTransfersLocal,
+  generateUuid,
+  generateNextTransferCode,
+  getNowIsoLocal,
+} from '../utils/warehouses';
 
 const BASE_URL = import.meta.env.VITE_API_URL || 'https://api.52.202.150.69.sslip.io/api/v1';
 
@@ -863,6 +873,181 @@ export const api = {
       } catch {
         return null;
       }
+    },
+  },
+
+  // Almacenes / Locales (Backend-first con respaldo local automático por usuario)
+  almacenes: {
+    async getAll() {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      try {
+        const res = await request('/almacenes');
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : res?.almacenes);
+        if (Array.isArray(list) && list.length > 0) {
+          saveWarehousesLocal(list, userKey);
+          return list;
+        }
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      return getWarehousesLocal(userKey);
+    },
+    async getStockMap() {
+      try {
+        const res = await request('/almacenes/stock');
+        if (res && res.stock_map && typeof res.stock_map === 'object') {
+          return res.stock_map;
+        }
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      return null;
+    },
+    async create(almacenData) {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      const newRecord = {
+        uuid: generateUuid('alm'),
+        codigo: (almacenData.codigo || '').trim().toUpperCase() || `ALM-${String(getWarehousesLocal(userKey).length + 1).padStart(2, '0')}`,
+        nombre: (almacenData.nombre || '').trim(),
+        tipo: almacenData.tipo || 'sucursal',
+        direccion: (almacenData.direccion || '').trim(),
+        telefono: (almacenData.telefono || '').trim(),
+        responsable: (almacenData.responsable || '').trim(),
+        notas: (almacenData.notas || '').trim(),
+        es_principal: Boolean(almacenData.es_principal),
+        activo: true,
+        fecha_creacion: getNowIsoLocal(),
+      };
+
+      try {
+        const res = await request('/almacenes', {
+          method: 'POST',
+          body: JSON.stringify(newRecord),
+        });
+        const created = res?.data || res?.almacen || res || newRecord;
+        const current = getWarehousesLocal(userKey);
+        const updated = created.es_principal
+          ? [...current.map((w) => ({ ...w, es_principal: false })), created]
+          : [...current, created];
+        saveWarehousesLocal(updated, userKey);
+        return created;
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+        const current = getWarehousesLocal(userKey);
+        const updated = newRecord.es_principal
+          ? [...current.map((w) => ({ ...w, es_principal: false })), newRecord]
+          : [...current, newRecord];
+        saveWarehousesLocal(updated, userKey);
+        return newRecord;
+      }
+    },
+    async update(uuid, almacenData) {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      try {
+        await request(`/almacenes/${uuid}`, {
+          method: 'PUT',
+          body: JSON.stringify(almacenData),
+        });
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      const current = getWarehousesLocal(userKey);
+      const updated = current.map((w) => {
+        if (w.uuid === uuid) {
+          return { ...w, ...almacenData, uuid: w.uuid };
+        }
+        return almacenData.es_principal ? { ...w, es_principal: false } : w;
+      });
+      saveWarehousesLocal(updated, userKey);
+      return updated.find((w) => w.uuid === uuid) || null;
+    },
+    async delete(uuid) {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      try {
+        await request(`/almacenes/${uuid}`, {
+          method: 'DELETE',
+        });
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      const current = getWarehousesLocal(userKey);
+      const remaining = current.filter((w) => w.uuid !== uuid);
+      saveWarehousesLocal(remaining, userKey);
+      return { ok: true };
+    },
+  },
+
+  // Traslados de Inventario entre Almacenes / Locales
+  traslados: {
+    async getAll() {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      try {
+        const res = await request('/traslados');
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : res?.traslados);
+        if (Array.isArray(list)) {
+          saveTransfersLocal(list, userKey);
+          return list;
+        }
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      return getTransfersLocal(userKey);
+    },
+    async create(transferData) {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      const existing = getTransfersLocal(userKey);
+      const record = {
+        uuid: generateUuid('tr'),
+        codigo: transferData.codigo || generateNextTransferCode(existing),
+        fecha: transferData.fecha || getNowIsoLocal(),
+        almacen_origen_uuid: transferData.almacen_origen_uuid,
+        almacen_origen_nombre: transferData.almacen_origen_nombre || 'Almacén Origen',
+        almacen_destino_uuid: transferData.almacen_destino_uuid,
+        almacen_destino_nombre: transferData.almacen_destino_nombre || 'Almacén Destino',
+        estado: transferData.estado || 'completado',
+        responsable: (transferData.responsable || '').trim() || api.auth.getUser()?.nombre || 'Administrador',
+        observacion: (transferData.observacion || '').trim(),
+        items: Array.isArray(transferData.items) ? transferData.items : [],
+        total_unidades: Number(transferData.total_unidades) || 0,
+        valor_costo_usd: Number(transferData.valor_costo_usd) || 0,
+        valor_venta_usd: Number(transferData.valor_venta_usd) || 0,
+        fecha_recepcion: transferData.estado === 'completado' ? getNowIsoLocal() : null,
+      };
+
+      try {
+        const res = await request('/traslados', {
+          method: 'POST',
+          body: JSON.stringify(record),
+        });
+        const created = res?.data || res?.traslado || record;
+        saveTransfersLocal([created, ...existing], userKey);
+        return created;
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+        saveTransfersLocal([record, ...existing], userKey);
+        return record;
+      }
+    },
+    async updateStatus(uuid, estado, extra = {}) {
+      const userKey = getCurrentUserKey(api.auth.getUser());
+      const patch = {
+        estado,
+        ...extra,
+        ...(estado === 'completado' ? { fecha_recepcion: getNowIsoLocal() } : {}),
+        ...(estado === 'anulado' ? { fecha_anulacion: getNowIsoLocal() } : {}),
+      };
+      try {
+        await request(`/traslados/${uuid}`, {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        });
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      const existing = getTransfersLocal(userKey);
+      const updated = existing.map((t) => (t.uuid === uuid ? { ...t, ...patch } : t));
+      saveTransfersLocal(updated, userKey);
+      return updated.find((t) => t.uuid === uuid) || null;
     },
   },
 };

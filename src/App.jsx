@@ -4,6 +4,7 @@ import LoginScreen from './components/LoginScreen';
 import SubscriptionExpiredScreen from './components/SubscriptionExpiredScreen';
 import api, { SUBSCRIPTION_EXPIRED_EVENT } from './services/api';
 import { evaluateSubscription } from './utils/subscription';
+import { initSavedTheme } from './utils/appSettings';
 import { Loader2 } from 'lucide-react';
 
 function isRenewalHash() {
@@ -20,6 +21,11 @@ export default function App() {
   const [showRenewalView, setShowRenewalView] = useState(() => isRenewalHash());
   const [paymentReturnNotice, setPaymentReturnNotice] = useState(null);
   const [clockTick, setClockTick] = useState(0);
+
+  // Aplicar tema guardado (Claro / Oscuro) al iniciar y al cambiar de usuario
+  useEffect(() => {
+    initSavedTheme(currentUser);
+  }, [currentUser]);
 
   const mergeSubscriptionData = useCallback((user, subStatus) => {
     if (!user) return null;

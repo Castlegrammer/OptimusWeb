@@ -28,6 +28,7 @@ export default function UserProfileDropdown({
   user,
   subscription,
   onOpenSubscription,
+  onOpenSettings,
   onUpdateUser,
   onLogout,
 }) {
@@ -344,7 +345,21 @@ export default function UserProfileDropdown({
               <span>Cambiar Moneda</span>
             </button>
 
-            {/* Opción 3: Suscripción y Pagos */}
+            {/* Opción 3: Configuración (Temas e Impuestos) */}
+            {onOpenSettings && (
+              <button
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenSettings();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/80 rounded-xl transition-colors cursor-pointer"
+              >
+                <Settings className="w-4 h-4 text-slate-600" />
+                <span>Configuración (Tema e Impuestos)</span>
+              </button>
+            )}
+
+            {/* Opción 4: Suscripción y Pagos */}
             {onOpenSubscription && (
               <button
                 onClick={() => {

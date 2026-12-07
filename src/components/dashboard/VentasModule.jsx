@@ -33,6 +33,11 @@ import {
   resolveVentaPaymentMethod,
   getPaymentMethodMeta,
 } from '../../utils/paymentMethods';
+import {
+  getAppSettings,
+  calculateSaleTaxes,
+  SETTINGS_UPDATED_EVENT,
+} from '../../utils/appSettings';
 
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const currentUser = api.auth.getUser();
@@ -66,6 +71,16 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
   // Lista de items agregados al ticket de venta
   const [saleItems, setSaleItems] = useState([]);
+
+  // Configuración de impuestos (IVA e IGTF)
+  const [appSettings, setAppSettings] = useState(() => getAppSettings(userKey));
+
+  useEffect(() => {
+    setAppSettings(getAppSettings(userKey));
+    const handleSettingsUpdated = () => setAppSettings(getAppSettings(userKey));
+    window.addEventListener(SETTINGS_UPDATED_EVENT, handleSettingsUpdated);
+    return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, handleSettingsUpdated);
+  }, [userKey]);
 
   const showNotification = (message, type = 'success') => {
     setToast({ message, type });
@@ -346,7 +361,10 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     return sum;
   };
 
-  const currentTotalUsd = calculateTotal();
+  const currentSubtotalUsd = calculateTotal();
+  const activePaymentForTax = isCreditSale && (parseFloat(initialPaidAmount) || 0) <= 0 ? 'Fiado / Crédito' : paymentMethod;
+  const taxBreakdown = calculateSaleTaxes(currentSubtotalUsd, activePaymentForTax, appSettings);
+  const currentTotalUsd = taxBreakdown.total;
 
   // Guardar la venta en la base de datos MySQL y descontar stock
   const handleCreateSale = async (e) => {
@@ -393,7 +411,12 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         return;
       }
 
-      const totalSale = finalItems.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
+      const subtotalSale = finalItems.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
+      const preMetodoPago = (isCreditSale && (parseFloat(initialPaidAmount) || 0) <= 0)
+        ? 'Fiado / Crédito'
+        : paymentMethod;
+      const saleTaxCalc = calculateSaleTaxes(subtotalSale, preMetodoPago, appSettings);
+      const totalSale = saleTaxCalc.total;
       const totalBsSale = totalSale * bcvRate;
       const cleanClientName = newClient.trim() || 'Consumidor Final';
       const matchedClientObj = availableClients.find(
@@ -1123,6 +1146,26 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
               {/* Banner de Total Calculado */}
               <div className="p-3.5 bg-gradient-to-br from-emerald-50 via-teal-50 to-emerald-50 rounded-2xl border border-emerald-300/80 shadow-2xs space-y-1">
+                {(taxBreakdown.ivaAmount > 0 || taxBreakdown.igtfAmount > 0) && (
+                  <div className="space-y-1 pb-1.5 mb-1 border-b border-emerald-200/60 text-[11px]">
+                    <div className="flex items-center justify-between text-emerald-900">
+                      <span>Subtotal:</span>
+                      <span className="font-mono font-bold">${taxBreakdown.subtotal.toFixed(2)}</span>
+                    </div>
+                    {taxBreakdown.ivaAmount > 0 && (
+                      <div className="flex items-center justify-between text-blue-800">
+                        <span>IVA ({taxBreakdown.ivaRate}%):</span>
+                        <span className="font-mono font-bold">+${taxBreakdown.ivaAmount.toFixed(2)}</span>
+                      </div>
+                    )}
+                    {taxBreakdown.igtfAmount > 0 && (
+                      <div className="flex items-center justify-between text-amber-800">
+                        <span>IGTF ({taxBreakdown.igtfRate}%):</span>
+                        <span className="font-mono font-bold">+${taxBreakdown.igtfAmount.toFixed(2)}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-emerald-950">Total Venta (USD):</span>
                   <span className="font-mono font-extrabold text-base text-emerald-950">

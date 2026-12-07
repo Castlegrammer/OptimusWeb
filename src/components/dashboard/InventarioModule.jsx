@@ -20,7 +20,8 @@ import {
   Info,
   Eye,
   Clock,
-  Banknote
+  Banknote,
+  ArrowLeftRight
 } from 'lucide-react';
 import api from '../../services/api';
 import ImportProductsModal from './ImportProductsModal';
@@ -96,15 +97,17 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const fetchKardexData = async () => {
     setKardexLoading(true);
     try {
-      const [ventasRes, comprasRes, syncRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, syncRes, trasladosRes] = await Promise.allSettled([
         api.ventas.getAll(1, 300),
         api.compras.getAll(),
-        api.sync.pull('2000-01-01')
+        api.sync.pull('2000-01-01'),
+        api.traslados.getAll()
       ]);
 
       const sales = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
       const purchases = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
       const syncData = (syncRes.status === 'fulfilled' && syncRes.value?.data) ? syncRes.value.data : {};
+      const traslados = (trasladosRes.status === 'fulfilled' && Array.isArray(trasladosRes.value)) ? trasladosRes.value : [];
 
       // Extraer abonos desde sync/pull (con fallback seguro si viene vacío)
       let abonos = Array.isArray(syncData.abonos_clientes)
@@ -291,6 +294,54 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         }
       }
 
+      // 4. Mapear TRASLADOS ENTRE ALMACENES (Movimiento interno entre locales, NO afecta caja ni stock global)
+      for (const tr of traslados) {
+        if (!tr || tr.estado === 'anulado') continue;
+        const detallesTr = Array.isArray(tr.items)
+          ? tr.items.map((it) => ({
+              producto: it.producto_nombre || 'Producto',
+              cantidad: Number(it.cantidad) || 0,
+              precio: Number(it.precio_unitario) || 0,
+              total: (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0),
+            }))
+          : [];
+        const totalUnidadesTr = Number(tr.total_unidades) || detallesTr.reduce((acc, d) => acc + d.cantidad, 0);
+        const valorUsd = Number(tr.valor_venta_usd) || 0;
+        const isTransit = tr.estado === 'en_transito';
+        movements.push({
+          id: `tr-${tr.uuid}`,
+          categoria: 'traslados',
+          tipo: isTransit ? 'TRASLADO EN TRÁNSITO' : 'TRASLADO ALMACÉN',
+          subtipo: `${tr.almacen_origen_nombre} → ${tr.almacen_destino_nombre}`,
+          fecha: tr.fecha || 'Reciente',
+          timestamp: parseTimestamp(tr.fecha),
+          comprobante: `#${tr.codigo || 'TR'}`,
+          tercero: `${tr.almacen_origen_nombre} → ${tr.almacen_destino_nombre}`,
+          rolTercero: 'Movimiento Interno',
+          detalles: detallesTr,
+          productosResumen: detallesTr.length > 0
+            ? detallesTr.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
+            : 'Traslado entre locales',
+          totalUnidades: totalUnidadesTr,
+          stockDelta: 0,
+          afectaStock: false,
+          isFiado: false,
+          montoFacturaUsd: valorUsd,
+          inicialUsd: 0,
+          pendienteUsd: 0,
+          montoCajaUsd: 0,
+          montoCajaBs: 0,
+          montoFacturaBs: valorUsd * bcvRate,
+          signo: '',
+          badgeColor: isTransit
+            ? 'bg-amber-100 text-amber-900 border-amber-300'
+            : 'bg-indigo-100 text-indigo-800 border-indigo-300',
+          explicacion: isTransit
+            ? `Traslado interno en tránsito desde "${tr.almacen_origen_nombre}" hacia "${tr.almacen_destino_nombre}" por ${totalUnidadesTr} unidades. No afecta caja ni inventario global.`
+            : `Traslado interno completado desde "${tr.almacen_origen_nombre}" hacia "${tr.almacen_destino_nombre}" por ${totalUnidadesTr} unidades. No afecta caja ni inventario global.`
+        });
+      }
+
       // Ordenar por fecha cronológica descendente (más recientes primero)
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
@@ -407,6 +458,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     ventas: kardexMovements.filter((m) => m.categoria === 'ventas').length,
     abonos: kardexMovements.filter((m) => m.categoria === 'abonos').length,
     compras: kardexMovements.filter((m) => m.categoria === 'compras').length,
+    traslados: kardexMovements.filter((m) => m.categoria === 'traslados').length,
   };
 
   // Filtrado de Kardex (incluye búsqueda por nombre de producto)
@@ -908,6 +960,19 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               >
                 <ArrowDownLeft className="w-3.5 h-3.5" />
                 <span>Compras ({kardexCounts.compras})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setKardexFilter('traslados')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                  kardexFilter === 'traslados'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>Traslados ({kardexCounts.traslados})</span>
               </button>
             </div>
 

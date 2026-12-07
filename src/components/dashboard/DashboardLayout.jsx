@@ -6,6 +6,8 @@ import ComprasModule from './ComprasModule';
 import ProductosModule from './ProductosModule';
 import CategoriasModule from './CategoriasModule';
 import InventarioModule from './InventarioModule';
+import AlmacenesModule from './AlmacenesModule';
+import ConfiguracionModule from './ConfiguracionModule';
 import ReportesModule from './ReportesModule';
 import ClientesModule from './ClientesModule';
 import ProveedoresModule from './ProveedoresModule';
@@ -21,6 +23,8 @@ const VALID_MODULES = new Set([
   'productos',
   'categorias',
   'inventario',
+  'almacenes',
+  'configuracion',
   'reportes',
   'clientes',
   'proveedores',
@@ -113,6 +117,8 @@ export default function DashboardLayout({
     productos: 'Catálogo de Productos',
     categorias: 'Familias & Categorías',
     inventario: 'Control de Inventario & Stock',
+    almacenes: 'Almacenes, Locales & Traslados',
+    configuracion: 'Configuración (Tema e Impuestos)',
     reportes: 'Reportes & Cierre de Caja',
     clientes: 'Clientes & Libreta de Fiado',
     proveedores: 'Proveedores & Cuentas por Pagar',
@@ -187,6 +193,7 @@ export default function DashboardLayout({
               user={user}
               subscription={subscription}
               onOpenSubscription={onOpenSubscription}
+              onOpenSettings={() => setCurrentModule('configuracion')}
               onUpdateUser={onUpdateUser}
               onLogout={onLogout}
             />
@@ -229,6 +236,8 @@ export default function DashboardLayout({
           {currentModule === 'productos' && <ProductosModule bcvRate={bcvRate} />}
           {currentModule === 'categorias' && <CategoriasModule />}
           {currentModule === 'inventario' && <InventarioModule bcvRate={bcvRate} />}
+          {currentModule === 'almacenes' && <AlmacenesModule bcvRate={bcvRate} />}
+          {currentModule === 'configuracion' && <ConfiguracionModule bcvRate={bcvRate} />}
           {currentModule === 'reportes' && <ReportesModule bcvRate={bcvRate} />}
           {currentModule === 'clientes' && <ClientesModule bcvRate={bcvRate} usdtRate={rates.usdt} />}
           {currentModule === 'proveedores' && <ProveedoresModule bcvRate={bcvRate} />}
