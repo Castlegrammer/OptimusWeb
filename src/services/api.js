@@ -903,6 +903,32 @@ export const api = {
       }
       return null;
     },
+    async getAjustes({ almacen_uuid = '', tipo = '' } = {}) {
+      try {
+        const params = new URLSearchParams();
+        if (almacen_uuid && almacen_uuid !== 'todos') params.append('almacen_uuid', almacen_uuid);
+        if (tipo && tipo !== 'todos') params.append('tipo', tipo);
+        const q = params.toString() ? `?${params.toString()}` : '';
+        const res = await request(`/almacenes/ajustes${q}`);
+        if (Array.isArray(res?.data)) return res.data;
+        if (Array.isArray(res)) return res;
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      return [];
+    },
+    async createAjuste(ajusteData) {
+      return await request('/almacenes/ajustes', {
+        method: 'POST',
+        body: JSON.stringify(ajusteData),
+      });
+    },
+    async createConteoFisico(conteoData) {
+      return await request('/almacenes/conteo-fisico', {
+        method: 'POST',
+        body: JSON.stringify(conteoData),
+      });
+    },
     async create(almacenData) {
       const userKey = getCurrentUserKey(api.auth.getUser());
       const newRecord = {
@@ -1048,6 +1074,37 @@ export const api = {
       const updated = existing.map((t) => (t.uuid === uuid ? { ...t, ...patch } : t));
       saveTransfersLocal(updated, userKey);
       return updated.find((t) => t.uuid === uuid) || null;
+    },
+  },
+
+  // Usuarios / Cajeros asignados a un Almacén / Local
+  usuarios: {
+    async getAll() {
+      try {
+        const res = await request('/usuarios');
+        if (Array.isArray(res?.data)) return res.data;
+        if (Array.isArray(res)) return res;
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501) throw err;
+      }
+      return [];
+    },
+    async create(userData) {
+      return await request('/usuarios', {
+        method: 'POST',
+        body: JSON.stringify(userData),
+      });
+    },
+    async update(uuid, userData) {
+      return await request(`/usuarios/${uuid}`, {
+        method: 'PUT',
+        body: JSON.stringify(userData),
+      });
+    },
+    async delete(uuid) {
+      return await request(`/usuarios/${uuid}`, {
+        method: 'DELETE',
+      });
     },
   },
 };

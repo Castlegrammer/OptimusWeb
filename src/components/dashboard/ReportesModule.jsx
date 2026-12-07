@@ -19,7 +19,8 @@ import {
   AlertCircle,
   Clock,
   Layers,
-  ChevronRight
+  ChevronRight,
+  Warehouse
 } from 'lucide-react';
 import api from '../../services/api';
 import {
@@ -32,7 +33,10 @@ import {
 export default function ReportesModule({ bcvRate = 884.75 }) {
   const currentUser = api.auth.getUser();
   const userKey = currentUser?.id || currentUser?.email || 'default';
+  const lockedWarehouseUuid = currentUser?.es_subusuario ? (currentUser?.almacen_uuid || '') : '';
   const [periodo, setPeriodo] = useState('hoy'); // 'hoy' | 'semana' | 'mes' | 'todo'
+  const [warehouses, setWarehouses] = useState([]);
+  const [selectedWarehouse, setSelectedWarehouse] = useState(lockedWarehouseUuid || 'todos');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [ventas, setVentas] = useState([]);
@@ -53,22 +57,25 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
     else setLoading(true);
 
     try {
-      const [ventasRes, comprasRes, prodRes, cliRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, prodRes, cliRes, whRes] = await Promise.allSettled([
         api.ventas.getAll(1, 1000),
         api.compras.getAll(),
         api.productos.getAll(),
-        api.clientes.getAll()
+        api.clientes.getAll(),
+        api.almacenes.getAll()
       ]);
 
       const salesData = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
       const purchasesData = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
       const prodsData = (prodRes.status === 'fulfilled' && Array.isArray(prodRes.value)) ? prodRes.value : [];
       const clientsData = (cliRes.status === 'fulfilled' && Array.isArray(cliRes.value)) ? cliRes.value : [];
+      const whData = (whRes.status === 'fulfilled' && Array.isArray(whRes.value)) ? whRes.value : [];
 
       setVentas(salesData);
       setCompras(purchasesData);
       setProductos(prodsData);
       setClientes(clientsData);
+      setWarehouses(whData);
 
       if (isManualRefresh) {
         showToast('Reportes financieros actualizados');
@@ -121,16 +128,22 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       d.getFullYear() === today.getFullYear();
   };
 
-  // Filtrar ventas por el período seleccionado
+  // Filtrar ventas por el período y sucursal/almacén seleccionados
   const filteredVentas = useMemo(() => {
+    const activeWh = lockedWarehouseUuid || selectedWarehouse;
+    const principalWh = warehouses.find((w) => w.es_principal) || warehouses[0];
     return ventas.filter(v => {
+      if (activeWh && activeWh !== 'todos') {
+        const vWh = v.almacen_uuid || (principalWh ? principalWh.uuid : '');
+        if (vWh !== activeWh) return false;
+      }
       const d = parseItemDate(v.fecha || v.created_at);
       if (periodo === 'hoy') return isToday(d);
       if (periodo === 'semana') return isWithinLastDays(d, 7);
       if (periodo === 'mes') return isThisMonth(d);
       return true; // 'todo'
     });
-  }, [ventas, periodo]);
+  }, [ventas, periodo, selectedWarehouse, lockedWarehouseUuid, warehouses]);
 
   // Filtrar compras por el período seleccionado
   const filteredCompras = useMemo(() => {
@@ -492,6 +505,31 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-blue-600' : ''}`} />
           </button>
+
+          {/* Filtro de Sucursal / Almacén (Consolidado vs por Local) */}
+          {warehouses.length > 0 && (
+            <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 border border-slate-200 rounded-2xl text-xs">
+              <Warehouse className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              {lockedWarehouseUuid ? (
+                <span className="font-bold text-slate-800">
+                  {warehouses.find((w) => w.uuid === lockedWarehouseUuid)?.nombre || currentUser?.almacen_nombre || 'Mi Local'}
+                </span>
+              ) : (
+                <select
+                  value={selectedWarehouse}
+                  onChange={(e) => setSelectedWarehouse(e.target.value)}
+                  className="bg-transparent font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="todos">Consolidado (Todos los locales)</option>
+                  {warehouses.map((w) => (
+                    <option key={w.uuid} value={w.uuid}>
+                      {w.nombre}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
 
           {/* Botón Imprimir Ticket de Cierre */}
           <button

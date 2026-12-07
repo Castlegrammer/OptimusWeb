@@ -97,17 +97,19 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const fetchKardexData = async () => {
     setKardexLoading(true);
     try {
-      const [ventasRes, comprasRes, syncRes, trasladosRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, syncRes, trasladosRes, ajustesRes] = await Promise.allSettled([
         api.ventas.getAll(1, 300),
         api.compras.getAll(),
         api.sync.pull('2000-01-01'),
-        api.traslados.getAll()
+        api.traslados.getAll(),
+        api.almacenes.getAjustes()
       ]);
 
       const sales = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
       const purchases = (comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value)) ? comprasRes.value : [];
       const syncData = (syncRes.status === 'fulfilled' && syncRes.value?.data) ? syncRes.value.data : {};
       const traslados = (trasladosRes.status === 'fulfilled' && Array.isArray(trasladosRes.value)) ? trasladosRes.value : [];
+      const ajustes = (ajustesRes.status === 'fulfilled' && Array.isArray(ajustesRes.value)) ? ajustesRes.value : [];
 
       // Extraer abonos desde sync/pull (con fallback seguro si viene vacío)
       let abonos = Array.isArray(syncData.abonos_clientes)
@@ -342,6 +344,55 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         });
       }
 
+      // 5. Mapear AJUSTES / MERMAS / CONTEO FÍSICO (Afecta stock con motivo auditado, NO afecta flujo de caja)
+      const ajLabelMap = {
+        merma: 'MERMA',
+        vencimiento: 'VENCIMIENTO',
+        rotura: 'ROTURA',
+        conteo_fisico: 'CONTEO FÍSICO',
+        ajuste_positivo: 'AJUSTE (+)',
+        ajuste_negativo: 'AJUSTE (-)',
+      };
+      for (const aj of ajustes) {
+        if (!aj) continue;
+        const diff = Number(aj.diferencia) || 0;
+        const impactoUsd = Math.abs(Number(aj.impacto_costo_usd) || 0);
+        const tipoLabel = ajLabelMap[aj.tipo] || 'AJUSTE INVENTARIO';
+        movements.push({
+          id: `aj-${aj.uuid}`,
+          categoria: 'ajustes',
+          tipo: tipoLabel,
+          subtipo: `${aj.almacen_nombre || 'Almacén'} • ${aj.motivo || 'Ajuste de inventario'}`,
+          fecha: aj.fecha || 'Reciente',
+          timestamp: parseTimestamp(aj.fecha),
+          comprobante: `#${aj.codigo || 'AJ'}`,
+          tercero: aj.almacen_nombre || 'Almacén',
+          rolTercero: `Por ${aj.responsable || 'Administrador'}`,
+          detalles: [{
+            producto: aj.producto_nombre || 'Producto',
+            cantidad: Math.abs(diff),
+            precio: Number(aj.costo_unitario) || 0,
+            total: impactoUsd,
+          }],
+          productosResumen: `${diff > 0 ? '+' : ''}${diff}x ${aj.producto_nombre} (${aj.motivo})`,
+          totalUnidades: Math.abs(diff),
+          stockDelta: diff,
+          afectaStock: true,
+          isFiado: false,
+          montoFacturaUsd: impactoUsd,
+          inicialUsd: 0,
+          pendienteUsd: 0,
+          montoCajaUsd: 0,
+          montoCajaBs: 0,
+          montoFacturaBs: impactoUsd * bcvRate,
+          signo: '',
+          badgeColor: diff < 0
+            ? 'bg-amber-100 text-amber-900 border-amber-300'
+            : 'bg-teal-100 text-teal-900 border-teal-300',
+          explicacion: `${tipoLabel} en "${aj.almacen_nombre}": ${aj.producto_nombre} pasó de ${aj.cantidad_anterior} a ${aj.cantidad_nueva} uds (${diff > 0 ? '+' : ''}${diff} uds). Motivo: "${aj.motivo}". No altera caja.`
+        });
+      }
+
       // Ordenar por fecha cronológica descendente (más recientes primero)
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
@@ -459,6 +510,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     abonos: kardexMovements.filter((m) => m.categoria === 'abonos').length,
     compras: kardexMovements.filter((m) => m.categoria === 'compras').length,
     traslados: kardexMovements.filter((m) => m.categoria === 'traslados').length,
+    ajustes: kardexMovements.filter((m) => m.categoria === 'ajustes').length,
   };
 
   // Filtrado de Kardex (incluye búsqueda por nombre de producto)
@@ -973,6 +1025,19 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
                 <span>Traslados ({kardexCounts.traslados})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setKardexFilter('ajustes')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                  kardexFilter === 'ajustes'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Ajustes / Mermas ({kardexCounts.ajustes})</span>
               </button>
             </div>
 

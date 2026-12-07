@@ -25,9 +25,11 @@ import {
   Building2,
   Truck,
   Star,
+  ClipboardCheck,
 } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
+import AlmacenAjustesPanel from './AlmacenAjustesPanel';
 import {
   WAREHOUSE_TYPES,
   getWarehouseTypeMeta,
@@ -832,6 +834,19 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('ajustes')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'ajustes'
+              ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20'
+              : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          <ClipboardCheck className="w-4 h-4" />
+          <span>Ajustes y Conteo</span>
+        </button>
       </div>
 
       {/* TAB 1: ALMACENES Y LOCALES */}
@@ -1323,6 +1338,18 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 4: AJUSTES, MERMAS Y CONTEO FÍSICO */}
+      {activeTab === 'ajustes' && (
+        <AlmacenAjustesPanel
+          warehouses={warehouses}
+          products={products}
+          stockMap={stockMap}
+          bcvRate={bcvRate}
+          onDataChanged={loadAllData}
+          onNotify={showNotification}
+        />
       )}
 
       {/* MODAL CREAR / EDITAR ALMACÉN */}

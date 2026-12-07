@@ -11,8 +11,10 @@ import {
   Sparkles,
   Info,
   DollarSign,
+  Users,
 } from 'lucide-react';
 import api from '../../services/api';
+import UsuariosLocalPanel from './UsuariosLocalPanel';
 import {
   DEFAULT_APP_SETTINGS,
   getUserSettingsKey,
@@ -38,6 +40,7 @@ export default function ConfiguracionModule({ bcvRate = 884.75 }) {
   const currentUser = api.auth.getUser();
   const userKey = getUserSettingsKey(currentUser);
 
+  const [activeTab, setActiveTab] = useState('general'); // 'general' | 'usuarios'
   const [settings, setSettings] = useState(() => getAppSettings(userKey));
   const [ivaInput, setIvaInput] = useState(() => String(getAppSettings(userKey).ivaRate));
   const [igtfInput, setIgtfInput] = useState(() => String(getAppSettings(userKey).igtfRate));
@@ -130,6 +133,40 @@ export default function ConfiguracionModule({ bcvRate = 884.75 }) {
         </button>
       </div>
 
+      {/* Tabs de Configuración */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab('general')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'general'
+              ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20'
+              : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          <span>Tema e Impuestos (IVA / IGTF)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('usuarios')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'usuarios'
+              ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20'
+              : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Usuarios y Cajeros por Local</span>
+        </button>
+      </div>
+
+      {activeTab === 'usuarios' && (
+        <UsuariosLocalPanel onNotify={showNotification} />
+      )}
+
+      {activeTab === 'general' && (<>
       {/* SECCIÓN 1: APARIENCIA Y TEMAS */}
       <div className="bg-white/95 rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex items-center justify-between gap-2">
@@ -482,6 +519,7 @@ export default function ConfiguracionModule({ bcvRate = 884.75 }) {
           </div>
         </div>
       </form>
+      </>)}
 
       {/* Toast */}
       {toast && (

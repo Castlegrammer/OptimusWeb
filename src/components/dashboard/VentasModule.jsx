@@ -20,7 +20,8 @@ import {
   Layers,
   ArrowRight,
   QrCode,
-  Camera
+  Camera,
+  Warehouse
 } from 'lucide-react';
 import api from '../../services/api';
 import BarcodeScannerModal from '../common/BarcodeScannerModal';
@@ -38,6 +39,7 @@ import {
   calculateSaleTaxes,
   SETTINGS_UPDATED_EVENT,
 } from '../../utils/appSettings';
+import { getProductStockInWarehouse } from '../../utils/warehouses';
 
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const currentUser = api.auth.getUser();
@@ -75,12 +77,34 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   // Configuración de impuestos (IVA e IGTF)
   const [appSettings, setAppSettings] = useState(() => getAppSettings(userKey));
 
+  // Almacenes / Sucursales para facturación POS (bloqueado si es cajero asignado)
+  const lockedWarehouseUuid = currentUser?.es_subusuario ? (currentUser?.almacen_uuid || '') : '';
+  const [warehousesList, setWarehousesList] = useState([]);
+  const [warehouseStockMap, setWarehouseStockMap] = useState(null);
+  const [selectedWarehouseUuid, setSelectedWarehouseUuid] = useState(lockedWarehouseUuid);
+
   useEffect(() => {
     setAppSettings(getAppSettings(userKey));
     const handleSettingsUpdated = () => setAppSettings(getAppSettings(userKey));
     window.addEventListener(SETTINGS_UPDATED_EVENT, handleSettingsUpdated);
     return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, handleSettingsUpdated);
   }, [userKey]);
+
+  useEffect(() => {
+    Promise.all([api.almacenes.getAll(), api.almacenes.getStockMap()])
+      .then(([whs, sMap]) => {
+        const safeWhs = Array.isArray(whs) ? whs : [];
+        setWarehousesList(safeWhs);
+        if (sMap) setWarehouseStockMap(sMap);
+        if (lockedWarehouseUuid) {
+          setSelectedWarehouseUuid(lockedWarehouseUuid);
+        } else if (safeWhs.length > 0 && !selectedWarehouseUuid) {
+          const principal = safeWhs.find((w) => w.es_principal) || safeWhs[0];
+          setSelectedWarehouseUuid(principal.uuid);
+        }
+      })
+      .catch(() => {});
+  }, [lockedWarehouseUuid]);
 
   const showNotification = (message, type = 'success') => {
     setToast({ message, type });
@@ -430,7 +454,9 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         ? 'Fiado / Crédito'
         : paymentMethod;
 
-      // 1. Guardar la venta en el backend central (inserta en Ventas, VentaDetalles y descuenta en Productos)
+      const activeWhObj = warehousesList.find((w) => w.uuid === selectedWarehouseUuid);
+
+      // 1. Guardar la venta en el backend central (inserta en Ventas, VentaDetalles y descuenta en Productos e InventarioAlmacen)
       const createdSale = await api.ventas.create({
         cliente: cleanClientName,
         cliente_uuid: clientUuidToSend,
@@ -440,6 +466,8 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         tasa_bcv: bcvRate,
         inicial: inicialToSend,
         metodo_pago: metodoPagoToSend,
+        almacen_uuid: selectedWarehouseUuid || null,
+        almacen_nombre: activeWhObj?.nombre || currentUser?.almacen_nombre || '',
         detalles: finalItems.map(item => ({
           producto_uuid: item.producto_uuid || null,
           producto_id: item.producto_id || null,
@@ -846,6 +874,33 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   })}
                 </select>
               </div>
+
+              {/* Selector de Sucursal / Almacén de Facturación */}
+              {warehousesList.length > 0 && (
+                <div className="p-3 bg-blue-50/50 rounded-2xl border border-blue-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                    <Warehouse className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>Sucursal / Almacén de Venta:</span>
+                  </div>
+                  {lockedWarehouseUuid ? (
+                    <span className="px-3 py-1 rounded-xl bg-blue-100 text-blue-900 text-xs font-extrabold">
+                      {warehousesList.find((w) => w.uuid === lockedWarehouseUuid)?.nombre || currentUser?.almacen_nombre || 'Local Asignado'} (Asignado)
+                    </span>
+                  ) : (
+                    <select
+                      value={selectedWarehouseUuid}
+                      onChange={(e) => setSelectedWarehouseUuid(e.target.value)}
+                      className="bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      {warehousesList.map((w) => (
+                        <option key={w.uuid} value={w.uuid}>
+                          {w.nombre} {w.es_principal ? '(Principal)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
 
               {/* Selector de Producto desde la Base de Datos */}
               <div className="p-3.5 bg-slate-50/80 rounded-2xl border border-slate-200/90 space-y-3">
