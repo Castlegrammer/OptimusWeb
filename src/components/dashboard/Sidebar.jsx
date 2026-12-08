@@ -19,9 +19,10 @@ export default function Sidebar({
   onChangeModule, 
   mobileOpen, 
   onCloseMobile, 
-  onOpenCalculator
+  onOpenCalculator,
+  allowedModules = null
 }) {
-  const modules = [
+  const allModules = [
     { id: 'inicio', name: 'Dashboard / KPIs', icon: LayoutDashboard },
     { id: 'ventas', name: 'Ventas & Caja', icon: ShoppingCart, badge: 'POS' },
     { id: 'clientes', name: 'Clientes', icon: Users, badge: 'Fiado', badgeColor: 'bg-amber-100 text-amber-900' },
@@ -33,6 +34,7 @@ export default function Sidebar({
     { id: 'reportes', name: 'Reportes & Cierre', icon: BarChart3 },
     { id: 'proveedores', name: 'Proveedores', icon: Truck },
   ];
+  const modules = allowedModules ? allModules.filter((m) => allowedModules.has(m.id)) : allModules;
 
   return (
     <>

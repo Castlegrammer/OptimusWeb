@@ -39,7 +39,11 @@ import {
   calculateSaleTaxes,
   SETTINGS_UPDATED_EVENT,
 } from '../../utils/appSettings';
-import { getProductStockInWarehouse } from '../../utils/warehouses';
+import {
+  getProductStockInWarehouse,
+  getStockMapLocal,
+  reconcileStockMap,
+} from '../../utils/warehouses';
 
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const currentUser = api.auth.getUser();
@@ -278,13 +282,35 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     setSaleItems(prev => prev.filter(i => i.id !== itemId));
   };
 
+  // Mapa reconciliado de stock por almacén para la sucursal activa
+  const effectiveStockMap = React.useMemo(() => {
+    const base = warehouseStockMap && typeof warehouseStockMap === 'object'
+      ? warehouseStockMap
+      : getStockMapLocal(userKey);
+    if (warehousesList.length === 0) return base;
+    return reconcileStockMap(availableProducts, warehousesList, base, []);
+  }, [warehouseStockMap, availableProducts, warehousesList, userKey]);
+
+  // Productos disponibles EXCLUSIVAMENTE en la sucursal / almacén seleccionado
+  const warehouseAvailableProducts = React.useMemo(() => {
+    if (!selectedWarehouseUuid || warehousesList.length === 0) {
+      return availableProducts.filter((p) => Number(p.cantidad || 0) > 0);
+    }
+    return availableProducts
+      .map((p) => ({
+        ...p,
+        stock_sucursal: getProductStockInWarehouse(effectiveStockMap, p, selectedWarehouseUuid),
+      }))
+      .filter((p) => p.stock_sucursal > 0);
+  }, [availableProducts, effectiveStockMap, selectedWarehouseUuid, warehousesList]);
+
   // Buscar producto por QR / Código de barras / SKU y cargarlo directo al ticket con su precio
   const handleProductCodeScanned = (rawCode) => {
     const clean = String(rawCode || '').trim();
     if (!clean) return;
     const normalized = clean.toLowerCase();
 
-    const matched = availableProducts.find((p) => {
+    const matched = warehouseAvailableProducts.find((p) => {
       const extracted = extractProductCode(p).toLowerCase();
       const uuid = String(p.uuid || '').toLowerCase();
       const idStr = String(p.id || '').toLowerCase();
@@ -303,7 +329,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     setQuickScanCode('');
 
     if (!matched) {
-      const msg = `No se encontró ningún producto con el código "${clean}".`;
+      const msg = `No se encontró ningún producto con stock en esta sucursal para el código "${clean}".`;
       if (showNewSaleModal) {
         setModalError(msg);
       } else {
@@ -538,6 +564,11 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   };
 
   const filtered = salesList.filter(s => {
+    if (lockedWarehouseUuid) {
+      const principalWh = warehousesList.find((w) => w.es_principal) || warehousesList[0];
+      const saleWh = s.almacen_uuid || (principalWh ? principalWh.uuid : '');
+      if (saleWh !== lockedWarehouseUuid) return false;
+    }
     const cli = s.cliente || '';
     const idStr = String(s.id || s.uuid || '');
     const resumen = s.productos_resumen || '';
@@ -889,7 +920,12 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   ) : (
                     <select
                       value={selectedWarehouseUuid}
-                      onChange={(e) => setSelectedWarehouseUuid(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedWarehouseUuid(e.target.value);
+                        setSelectedProductUuid('');
+                        setSaleItems([]);
+                        setModalError('');
+                      }}
                       className="bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer"
                     >
                       {warehousesList.map((w) => (
@@ -910,7 +946,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                     <span>Seleccionar Producto a Vender:</span>
                   </label>
                   <span className="text-[10px] text-slate-500 font-medium">
-                    {availableProducts.length} productos disponibles
+                    {warehouseAvailableProducts.length} productos con stock en esta sucursal
                   </span>
                 </div>
 
@@ -943,19 +979,23 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   </button>
                 </div>
 
-                {/* Select de Productos de BD */}
+                {/* Select de Productos disponibles en la sucursal seleccionada */}
                 <select
                   value={selectedProductUuid}
                   onChange={(e) => handleSelectProduct(e.target.value)}
                   className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 text-xs cursor-pointer"
                 >
-                  <option value="">-- Elige un producto del inventario --</option>
-                  {availableProducts.map((p) => {
+                  <option value="">
+                    {warehouseAvailableProducts.length === 0
+                      ? '-- Sin productos con stock en esta sucursal --'
+                      : '-- Elige un producto de esta sucursal --'}
+                  </option>
+                  {warehouseAvailableProducts.map((p) => {
                     const price = Number(p.precio || 0).toFixed(2);
-                    const stock = Number(p.cantidad || 0);
+                    const stock = Number(p.stock_sucursal ?? p.cantidad ?? 0);
                     return (
                       <option key={p.uuid || p.id} value={p.uuid || p.id}>
-                        {p.nombre} — ${price} (Stock: {stock} uds)
+                        {p.nombre} — ${price} (Stock local: {stock} uds)
                       </option>
                     );
                   })}

@@ -4,14 +4,15 @@ export const SETTINGS_UPDATED_EVENT = 'optimus:settings_updated';
 
 export const DEFAULT_APP_SETTINGS = {
   theme: 'light', // 'light' | 'dark'
-  ivaEnabled: false,
+  ivaEnabled: true,
   ivaRate: 16,
-  igtfEnabled: false,
+  igtfEnabled: true,
   igtfRate: 3,
   igtfApplyOnDivisasOnly: true,
 };
 
 const GLOBAL_THEME_KEY = 'optimus360_theme';
+const SETTINGS_VERSION = 2;
 
 function getSettingsKey(userKey = 'default') {
   return `optimus360_app_settings_${userKey}`;
@@ -24,14 +25,20 @@ export function getUserSettingsKey(user) {
 export function getAppSettings(userKey = 'default') {
   try {
     const raw = localStorage.getItem(getSettingsKey(userKey));
-    const parsed = raw ? JSON.parse(raw) : {};
+    const parsed = raw ? JSON.parse(raw) : null;
     const fallbackTheme = localStorage.getItem(GLOBAL_THEME_KEY) || DEFAULT_APP_SETTINGS.theme;
+    if (!parsed || Number(parsed.version || 1) < SETTINGS_VERSION) {
+      return {
+        ...DEFAULT_APP_SETTINGS,
+        theme: parsed?.theme === 'dark' || parsed?.theme === 'light' ? parsed.theme : fallbackTheme,
+      };
+    }
     return {
       ...DEFAULT_APP_SETTINGS,
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : fallbackTheme,
-      ivaEnabled: Boolean(parsed.ivaEnabled),
+      ivaEnabled: parsed.ivaEnabled !== undefined ? Boolean(parsed.ivaEnabled) : DEFAULT_APP_SETTINGS.ivaEnabled,
       ivaRate: normalizeRate(parsed.ivaRate, DEFAULT_APP_SETTINGS.ivaRate),
-      igtfEnabled: Boolean(parsed.igtfEnabled),
+      igtfEnabled: parsed.igtfEnabled !== undefined ? Boolean(parsed.igtfEnabled) : DEFAULT_APP_SETTINGS.igtfEnabled,
       igtfRate: normalizeRate(parsed.igtfRate, DEFAULT_APP_SETTINGS.igtfRate),
       igtfApplyOnDivisasOnly:
         parsed.igtfApplyOnDivisasOnly !== undefined ? Boolean(parsed.igtfApplyOnDivisasOnly) : true,
@@ -45,6 +52,7 @@ export function saveAppSettings(nextSettings, userKey = 'default') {
   const merged = {
     ...getAppSettings(userKey),
     ...nextSettings,
+    version: SETTINGS_VERSION,
   };
   merged.theme = merged.theme === 'dark' ? 'dark' : 'light';
   merged.ivaRate = normalizeRate(merged.ivaRate, DEFAULT_APP_SETTINGS.ivaRate);

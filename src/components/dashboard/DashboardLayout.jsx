@@ -15,6 +15,7 @@ import ChangeCalculatorModal from './ChangeCalculatorModal';
 import UserProfileDropdown from './UserProfileDropdown';
 import { Menu, Calculator, Clock, CreditCard } from 'lucide-react';
 import { formatSubscriptionDate } from '../../utils/subscription';
+import { getUserPermissions } from '../../utils/permissions';
 
 const VALID_MODULES = new Set([
   'inicio',
@@ -44,12 +45,17 @@ export default function DashboardLayout({
   onUpdateUser,
   onLogout,
 }) {
-  const [currentModule, setCurrentModuleState] = useState(() => getModuleFromHash());
+  const permissions = getUserPermissions(user);
+  const [currentModule, setCurrentModuleState] = useState(() => {
+    const initial = getModuleFromHash();
+    return permissions.allowedModules.has(initial) ? initial : permissions.defaultModule;
+  });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
 
   const setCurrentModule = (nextModule) => {
-    const target = VALID_MODULES.has(nextModule) ? nextModule : 'inicio';
+    const requested = VALID_MODULES.has(nextModule) ? nextModule : permissions.defaultModule;
+    const target = permissions.allowedModules.has(requested) ? requested : permissions.defaultModule;
     setCurrentModuleState(target);
     const nextHash = `#/${target}`;
     if (window.location.hash !== nextHash) {
@@ -58,17 +64,23 @@ export default function DashboardLayout({
   };
 
   useEffect(() => {
+    if (!permissions.allowedModules.has(currentModule)) {
+      setCurrentModule(permissions.defaultModule);
+    }
+  }, [user?.es_subusuario, user?.tipo]);
+
+  useEffect(() => {
     const handleHashChange = () => {
       const slug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
-      if (VALID_MODULES.has(slug)) {
+      if (VALID_MODULES.has(slug) && permissions.allowedModules.has(slug)) {
         setCurrentModuleState(slug);
-      } else if (!slug) {
-        setCurrentModuleState('inicio');
+      } else {
+        setCurrentModuleState(permissions.defaultModule);
       }
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [permissions.defaultModule]);
 
   // Tasas en vivo compartidas en todo el sistema
   const [rates, setRates] = useState({
@@ -127,13 +139,14 @@ export default function DashboardLayout({
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex font-sans antialiased selection:bg-blue-600 selection:text-white">
       
-      {/* 8-Module Sidebar Navigation */}
+      {/* Sidebar Navigation filtrada por permisos del rol */}
       <Sidebar
         currentModule={currentModule}
         onChangeModule={setCurrentModule}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onOpenCalculator={() => setShowCalculator(true)}
+        allowedModules={permissions.allowedModules}
       />
 
       {/* Main Panel Content Area */}
@@ -191,8 +204,8 @@ export default function DashboardLayout({
             {/* Único punto de acceso al Usuario, Ajustes de Perfil y Cerrar Sesión */}
             <UserProfileDropdown
               user={user}
-              subscription={subscription}
-              onOpenSubscription={onOpenSubscription}
+              subscription={permissions.isAdmin ? subscription : null}
+              onOpenSubscription={permissions.isAdmin ? onOpenSubscription : null}
               onOpenSettings={() => setCurrentModule('configuracion')}
               onUpdateUser={onUpdateUser}
               onLogout={onLogout}
