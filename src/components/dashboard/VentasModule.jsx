@@ -44,77 +44,20 @@ import {
   getStockMapLocal,
   reconcileStockMap,
 } from '../../utils/warehouses';
-
-const normalizeVentaDetalles = (rawList) => {
-  if (!Array.isArray(rawList)) return [];
-  return rawList
-    .filter((d) => d && Number(d.eliminado ?? d.Eliminado ?? 0) !== 1)
-    .map((d, idx) => {
-      const cantidad = Number(d.cantidad ?? d.Cantidad ?? 1) || 1;
-      const precio = Number(d.precio ?? d.Precio ?? d.precio_unitario ?? d.PrecioUnitario ?? 0) || 0;
-      const total = Number(d.total ?? d.Total ?? d.subtotal ?? d.Subtotal) || (cantidad * precio);
-      return {
-        id: d.id || d.uuid || `vdet-${idx}`,
-        producto_uuid: d.producto_uuid || null,
-        producto_id: d.producto_id || null,
-        producto: String(d.producto ?? d.Producto ?? d.nombre ?? d.Nombre ?? 'Producto').trim() || 'Producto',
-        cantidad,
-        precio,
-        total,
-      };
-    });
-};
-
-const parseResumenToItems = (resumen) => {
-  if (!resumen || typeof resumen !== 'string') return [];
-  const trimmed = resumen.trim();
-  if (!trimmed || /^venta\s+(mostrador|en\s+caja|general)$/i.test(trimmed)) return [];
-  return trimmed
-    .split(/[,;\n]+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part, idx) => {
-      const match = part.match(/^(\d+(?:[.,]\d+)?)\s*x\s+(.+)$/i);
-      if (match) {
-        return {
-          id: `res-${idx}`,
-          cantidad: parseFloat(match[1].replace(',', '.')) || 1,
-          producto: match[2].trim(),
-        };
-      }
-      return {
-        id: `res-${idx}`,
-        cantidad: null,
-        producto: part,
-      };
-    });
-};
+import {
+  normalizeLineItems as normalizeVentaDetalles,
+  parseResumenToLineItems as parseResumenToItems,
+  buildRecordFingerprint,
+  saveDetailsToCache,
+  lookupDetailsFromCache,
+} from '../../utils/detailsCache';
 
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const currentUser = api.auth.getUser();
   const userKey = currentUser?.id || currentUser?.email || 'default';
-  const VENTAS_DETALLES_CACHE_KEY = `optimus360_ventas_detalles_${userKey}`;
-
-  const getLocalVentaDetallesMap = () => {
-    try {
-      const raw = localStorage.getItem(VENTAS_DETALLES_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-    } catch (e) {}
-    return {};
-  };
 
   const saveLocalVentaDetalles = (keys, detalles) => {
-    if (!Array.isArray(detalles) || detalles.length === 0) return;
-    try {
-      const map = getLocalVentaDetallesMap();
-      keys.filter(Boolean).forEach((k) => {
-        map[String(k).toLowerCase()] = detalles;
-      });
-      localStorage.setItem(VENTAS_DETALLES_CACHE_KEY, JSON.stringify(map));
-    } catch (e) {}
+    saveDetailsToCache('ventas', keys, detalles, userKey);
   };
 
   const [salesList, setSalesList] = useState([]);
@@ -195,7 +138,6 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
       const rawSales = ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value) ? ventasRes.value : [];
       const syncData = syncRes.status === 'fulfilled' && syncRes.value?.data ? syncRes.value.data : {};
-      const localDetallesMap = getLocalVentaDetallesMap();
 
       const ventaDetallesMap = new Map();
       if (Array.isArray(syncData.venta_detalles)) {
@@ -214,22 +156,26 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       const enrichedSales = rawSales.map((s) => {
         const uuidKey = s.uuid ? String(s.uuid).toLowerCase() : '';
         const idKey = s.id ? String(s.id).toLowerCase() : '';
-        const rawDetalles =
+        const serverRaw =
           (Array.isArray(s.detalles) && s.detalles.length > 0 && s.detalles) ||
           (Array.isArray(s.items) && s.items.length > 0 && s.items) ||
           (Array.isArray(s.venta_detalles) && s.venta_detalles.length > 0 && s.venta_detalles) ||
           (Array.isArray(s.productos) && s.productos.length > 0 && s.productos) ||
           (uuidKey && ventaDetallesMap.get(uuidKey)) ||
           (idKey && ventaDetallesMap.get(idKey)) ||
-          (uuidKey && localDetallesMap[uuidKey]) ||
-          (idKey && localDetallesMap[idKey]) ||
           [];
 
-        const detalles = normalizeVentaDetalles(rawDetalles);
+        const serverDetalles = normalizeVentaDetalles(serverRaw);
+        const cachedDetalles = normalizeVentaDetalles(lookupDetailsFromCache('ventas', s, userKey));
+        const detalles = cachedDetalles.length > serverDetalles.length ? cachedDetalles : serverDetalles;
+
+        const parsedResumen = detalles.length === 0 ? parseResumenToItems(s.productos_resumen || s.concepto) : [];
         const totalCantidad =
           detalles.length > 0
             ? detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
-            : (Number(s.total_cantidad) || 0);
+            : parsedResumen.length > 0
+              ? parsedResumen.reduce((acc, d) => acc + (Number(d.cantidad) || 1), 0)
+              : (Number(s.total_cantidad) || 0);
         const productosResumen =
           detalles.length > 0
             ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
@@ -244,6 +190,62 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       });
 
       setSalesList(enrichedSales);
+
+      // Enriquecer en segundo plano las ventas recientes sin detalles desde GET /ventas/:uuid
+      const missingSales = enrichedSales
+        .filter((s) => (!Array.isArray(s.detalles) || s.detalles.length === 0) && (s.uuid || s.id))
+        .slice(0, 15);
+      if (missingSales.length > 0) {
+        Promise.allSettled(
+          missingSales.map(async (sale) => {
+            const detailData = await api.ventas.getById(sale.uuid || sale.id);
+            const raw =
+              (Array.isArray(detailData?.detalles) && detailData.detalles) ||
+              (Array.isArray(detailData?.items) && detailData.items) ||
+              (Array.isArray(detailData?.venta_detalles) && detailData.venta_detalles) ||
+              (Array.isArray(detailData?.productos) && detailData.productos) ||
+              [];
+            const norm = normalizeVentaDetalles(raw);
+            if (norm.length > 0) {
+              saveLocalVentaDetalles(
+                [
+                  sale.uuid,
+                  sale.id,
+                  buildRecordFingerprint('ventas', {
+                    tercero: sale.cliente,
+                    total: sale.total ?? sale.total_usd ?? 0,
+                    fecha: sale.fecha,
+                  }),
+                ],
+                norm
+              );
+              return { key: sale.uuid || sale.id, detalles: norm };
+            }
+            return null;
+          })
+        ).then((results) => {
+          const updates = new Map();
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value) {
+              updates.set(r.value.key, r.value.detalles);
+            }
+          }
+          if (updates.size > 0) {
+            setSalesList((prev) =>
+              prev.map((item) => {
+                const det = updates.get(item.uuid || item.id);
+                if (!det) return item;
+                return {
+                  ...item,
+                  detalles: det,
+                  total_cantidad: det.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0),
+                  productos_resumen: det.map((d) => `${d.cantidad}x ${d.producto}`).join(', '),
+                };
+              })
+            );
+          }
+        });
+      }
     } catch (err) {
       console.error('Error al cargar ventas:', err);
     } finally {
@@ -629,15 +631,29 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
             pId = currentSelectedProd.id || null;
           }
 
-          finalItems.push({
-            id: Date.now(),
-            producto_uuid: pUuid,
-            producto_id: pId,
-            producto: pName,
-            cantidad: qty,
-            precio: price,
-            total: qty * price
-          });
+          const existingIdx = finalItems.findIndex(
+            (item) =>
+              (pUuid && item.producto_uuid === pUuid) ||
+              (pId && String(item.producto_id) === String(pId))
+          );
+          if (existingIdx >= 0 && selectedProductUuid !== 'manual') {
+            const nextQty = (Number(finalItems[existingIdx].cantidad) || 0) + qty;
+            finalItems[existingIdx] = {
+              ...finalItems[existingIdx],
+              cantidad: nextQty,
+              total: nextQty * finalItems[existingIdx].precio,
+            };
+          } else {
+            finalItems.push({
+              id: Date.now(),
+              producto_uuid: pUuid,
+              producto_id: pId,
+              producto: pName,
+              cantidad: qty,
+              precio: price,
+              total: qty * price
+            });
+          }
         }
       }
 
@@ -690,18 +706,30 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         }))
       });
 
-      // Respaldo local de método de pago y detalles por ID/UUID para reflejarlo de inmediato en Reportes y Ventas
+      // Respaldo local de método de pago y detalles por ID/UUID/fingerprint para Ventas y Kardex
+      const createdId = createdSale?.id || createdSale?.data?.id || createdSale?.venta?.id || null;
+      const createdUuid = createdSale?.uuid || createdSale?.data?.uuid || createdSale?.venta?.uuid || null;
+      const todayIso = new Date().toISOString().slice(0, 10);
       saveVentaPaymentMethod(
-        { id: createdSale?.id || createdSale?.data?.id, uuid: createdSale?.uuid || createdSale?.data?.uuid },
+        { id: createdId, uuid: createdUuid },
         metodoPagoToSend,
         userKey
       );
       saveLocalVentaDetalles(
-        [createdSale?.uuid, createdSale?.id, createdSale?.data?.uuid, createdSale?.data?.id],
+        [
+          createdUuid,
+          createdId,
+          buildRecordFingerprint('ventas', {
+            tercero: cleanClientName,
+            total: totalSale,
+            fecha: createdSale?.fecha || createdSale?.data?.fecha || todayIso,
+          }),
+        ],
         normalizeVentaDetalles(finalItems)
       );
 
-      // 2. Descontar inventario de forma complementaria directa para asegurar el resultado inmediato
+      // 2. Descontar inventario acumulando cantidades por producto para evitar sobrescrituras
+      const deductionsByProd = new Map();
       for (const item of finalItems) {
         if (item.cantidad > 0) {
           const matchProd = availableProducts.find(p => 
@@ -710,19 +738,23 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
             (p.nombre && p.nombre.toLowerCase() === item.producto.toLowerCase())
           );
           if (matchProd) {
-            const currentStock = Number(matchProd.cantidad) || 0;
-            const newStock = Math.max(0, currentStock - item.cantidad);
-            try {
-              // Preferir ID numérico directo o UUID
-              const targetId = matchProd.id || matchProd.uuid;
-              await api.productos.update(targetId, { 
-                nombre: matchProd.nombre,
-                cantidad: newStock 
-              });
-            } catch (eStockUp) {
-              console.warn('Actualización complementaria de stock:', eStockUp.message);
-            }
+            const targetId = matchProd.id || matchProd.uuid;
+            const prevEntry = deductionsByProd.get(targetId) || { prod: matchProd, qty: 0 };
+            prevEntry.qty += Number(item.cantidad) || 0;
+            deductionsByProd.set(targetId, prevEntry);
           }
+        }
+      }
+      for (const [targetId, { prod: matchProd, qty: totalQtyToDeduct }] of deductionsByProd.entries()) {
+        const currentStock = Number(matchProd.cantidad) || 0;
+        const newStock = Math.max(0, currentStock - totalQtyToDeduct);
+        try {
+          await api.productos.update(targetId, {
+            nombre: matchProd.nombre,
+            cantidad: newStock,
+          });
+        } catch (eStockUp) {
+          console.warn('Actualización complementaria de stock:', eStockUp.message);
         }
       }
 

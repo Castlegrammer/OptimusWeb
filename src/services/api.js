@@ -525,10 +525,88 @@ export const api = {
       return res?.data || res;
     },
     async create(ventaData) {
-      return await request('/ventas', {
+      const createdSale = await request('/ventas', {
         method: 'POST',
         body: JSON.stringify(ventaData),
       });
+
+      const saleUuid =
+        createdSale?.uuid ||
+        createdSale?.data?.uuid ||
+        createdSale?.venta?.uuid ||
+        createdSale?.data?.venta?.uuid ||
+        null;
+      const saleId =
+        createdSale?.id ||
+        createdSale?.data?.id ||
+        createdSale?.venta?.id ||
+        createdSale?.data?.venta?.id ||
+        null;
+
+      // Garantizar que TODOS los productos vendidos queden persistidos en venta_detalles
+      if (Array.isArray(ventaData?.detalles) && ventaData.detalles.length > 0 && (saleUuid || saleId)) {
+        try {
+          let serverDetalles =
+            (Array.isArray(createdSale?.detalles) && createdSale.detalles) ||
+            (Array.isArray(createdSale?.data?.detalles) && createdSale.data.detalles) ||
+            null;
+
+          if (!serverDetalles || serverDetalles.length < ventaData.detalles.length) {
+            try {
+              const verifyRes = await request(`/ventas/${saleUuid || saleId}`);
+              const verifyData = verifyRes?.data || verifyRes;
+              if (Array.isArray(verifyData?.detalles)) {
+                serverDetalles = verifyData.detalles;
+              } else if (Array.isArray(verifyData?.venta_detalles)) {
+                serverDetalles = verifyData.venta_detalles;
+              }
+            } catch (eVer) {}
+          }
+
+          const existingList = Array.isArray(serverDetalles) ? serverDetalles : [];
+          if (existingList.length < ventaData.detalles.length && saleUuid) {
+            const existingNames = new Set(
+              existingList.map((d) => String(d.producto || d.Producto || '').trim().toLowerCase())
+            );
+            const missingItems =
+              existingList.length === 0
+                ? ventaData.detalles
+                : ventaData.detalles.filter(
+                    (d) => !existingNames.has(String(d.producto || '').trim().toLowerCase())
+                  );
+
+            if (missingItems.length > 0) {
+              const fechaSql = ventaData.fecha || getNowTimestamp();
+              const ventaDetallesPayload = missingItems.map((d, idx) => ({
+                uuid:
+                  typeof crypto !== 'undefined' && crypto.randomUUID
+                    ? crypto.randomUUID()
+                    : `vdet-${Date.now()}-${idx}`,
+                venta_uuid: saleUuid,
+                producto_uuid: d.producto_uuid || null,
+                producto: d.producto || 'Producto',
+                cantidad: Number(d.cantidad) || 1,
+                precio: Number(d.precio) || 0,
+                total: Number(d.total) || (Number(d.cantidad) || 1) * (Number(d.precio) || 0),
+                fecha: fechaSql,
+                eliminado: 0,
+              }));
+
+              await request('/sync/push', {
+                method: 'POST',
+                body: JSON.stringify({
+                  dispositivo_id: 'web-dashboard-pos',
+                  venta_detalles: ventaDetallesPayload,
+                }),
+              });
+            }
+          }
+        } catch (eDet) {
+          console.warn('Aviso sincronizando venta_detalles:', eDet);
+        }
+      }
+
+      return createdSale;
     },
   },
 

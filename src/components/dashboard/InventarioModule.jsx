@@ -25,9 +25,19 @@ import {
 } from 'lucide-react';
 import api from '../../services/api';
 import ImportProductsModal from './ImportProductsModal';
+import {
+  normalizeLineItems,
+  parseResumenToLineItems,
+  buildRecordFingerprint,
+  saveDetailsToCache,
+  lookupDetailsFromCache,
+} from '../../utils/detailsCache';
 
 export default function InventarioModule({ bcvRate = 884.75 }) {
+  const currentUser = api.auth.getUser();
+  const userKey = currentUser?.id || currentUser?.email || 'default';
   const [activeTab, setActiveTab] = useState('stock'); // 'stock' | 'kardex'
+  const [loadingMovementDetail, setLoadingMovementDetail] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
 
   // Modal de edición rápida de precio / costo / stock
@@ -70,22 +80,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   };
 
   // Normalizar lista de detalles de productos (ventas o compras)
-  const normalizeDetalles = (rawList) => {
-    if (!Array.isArray(rawList)) return [];
-    return rawList
-      .filter((d) => d && Number(d.eliminado ?? d.Eliminado ?? 0) !== 1)
-      .map((d) => {
-        const cantidad = Number(d.cantidad ?? d.Cantidad ?? 1) || 1;
-        const precio = Number(d.precio ?? d.Precio ?? d.costo ?? d.Costo ?? 0) || 0;
-        const total = Number(d.total ?? d.Total) || (cantidad * precio);
-        return {
-          producto: String(d.producto ?? d.Producto ?? d.nombre ?? 'Producto').trim() || 'Producto',
-          cantidad,
-          precio,
-          total,
-        };
-      });
-  };
+  const normalizeDetalles = (rawList) => normalizeLineItems(rawList);
 
   const parseTimestamp = (dateVal) => {
     if (!dateVal) return 0;
@@ -130,7 +125,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       if (Array.isArray(syncData.venta_detalles)) {
         for (const d of syncData.venta_detalles) {
           if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
-          const keys = [d.venta_uuid, d.venta_id].filter(Boolean).map((k) => String(k).toLowerCase());
+          const keys = [d.venta_uuid, d.venta_id, d.id_venta, d.IDVenta, d.VentaUUID]
+            .filter(Boolean)
+            .map((k) => String(k).toLowerCase());
           for (const key of keys) {
             if (!ventaDetallesMap.has(key)) ventaDetallesMap.set(key, []);
             ventaDetallesMap.get(key).push(d);
@@ -142,7 +139,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       if (Array.isArray(syncData.compra_detalles)) {
         for (const d of syncData.compra_detalles) {
           if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
-          const keys = [d.compra_uuid, d.compra_id].filter(Boolean).map((k) => String(k).toLowerCase());
+          const keys = [d.compra_uuid, d.compra_id, d.id_compra, d.IDCompra, d.CompraUUID]
+            .filter(Boolean)
+            .map((k) => String(k).toLowerCase());
           for (const key of keys) {
             if (!compraDetallesMap.has(key)) compraDetallesMap.set(key, []);
             compraDetallesMap.get(key).push(d);
@@ -161,14 +160,21 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         const isFiado = pendienteUsd > 0.009;
 
         const rawDetalles =
-          (Array.isArray(v.detalles) && v.detalles.length > 0)
-            ? v.detalles
-            : (ventaDetallesMap.get(String(v.uuid || '').toLowerCase()) ||
-               ventaDetallesMap.get(String(v.id || '').toLowerCase()) ||
-               []);
-        const detalles = normalizeDetalles(rawDetalles);
+          (Array.isArray(v.detalles) && v.detalles.length > 0 && v.detalles) ||
+          (Array.isArray(v.items) && v.items.length > 0 && v.items) ||
+          (Array.isArray(v.venta_detalles) && v.venta_detalles.length > 0 && v.venta_detalles) ||
+          (ventaDetallesMap.get(String(v.uuid || '').toLowerCase()) ||
+           ventaDetallesMap.get(String(v.id || '').toLowerCase()) ||
+           []);
+        const serverDetalles = normalizeDetalles(rawDetalles);
+        const cachedDetalles = normalizeDetalles(lookupDetailsFromCache('ventas', v, userKey));
+        const structuredDetalles = cachedDetalles.length > serverDetalles.length ? cachedDetalles : serverDetalles;
+        const detalles =
+          structuredDetalles.length > 0
+            ? structuredDetalles
+            : parseResumenToLineItems(v.productos_resumen || v.concepto);
         const totalUnidades = detalles.length > 0
-          ? detalles.reduce((acc, d) => acc + d.cantidad, 0)
+          ? detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
           : (Number(v.total_cantidad) || 0);
         const productosResumen = detalles.length > 0
           ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
@@ -176,6 +182,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
 
         movements.push({
           id: `v-${v.uuid || v.id}`,
+          rawUuid: v.uuid || null,
+          rawId: v.id || null,
+          needsDetailFetch: structuredDetalles.length === 0 && Boolean(v.uuid || v.id),
           categoria: 'ventas',
           tipo: isFiado ? 'VENTA FIADA' : 'VENTA',
           subtipo: isFiado
@@ -217,14 +226,18 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         const isCredito = pendienteUsd > 0.009;
 
         const rawDetalles =
-          (Array.isArray(c.detalles) && c.detalles.length > 0)
-            ? c.detalles
-            : (compraDetallesMap.get(String(c.uuid || '').toLowerCase()) ||
-               compraDetallesMap.get(String(c.id || '').toLowerCase()) ||
-               []);
-        const detalles = normalizeDetalles(rawDetalles);
+          (Array.isArray(c.detalles) && c.detalles.length > 0 && c.detalles) ||
+          (Array.isArray(c.items) && c.items.length > 0 && c.items) ||
+          (Array.isArray(c.compra_detalles) && c.compra_detalles.length > 0 && c.compra_detalles) ||
+          (compraDetallesMap.get(String(c.uuid || '').toLowerCase()) ||
+           compraDetallesMap.get(String(c.id || '').toLowerCase()) ||
+           []);
+        const serverDetalles = normalizeDetalles(rawDetalles);
+        const cachedDetalles = normalizeDetalles(lookupDetailsFromCache('compras', c, userKey));
+        const structuredDetalles = cachedDetalles.length > serverDetalles.length ? cachedDetalles : serverDetalles;
+        const detalles = structuredDetalles;
         const totalUnidades = detalles.length > 0
-          ? detalles.reduce((acc, d) => acc + d.cantidad, 0)
+          ? detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
           : (Number(c.total_cantidad) || 0);
         const productosResumen = detalles.length > 0
           ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
@@ -232,6 +245,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
 
         movements.push({
           id: `c-${c.uuid || c.id}`,
+          rawUuid: c.uuid || null,
+          rawId: c.id || null,
+          needsDetailFetch: structuredDetalles.length === 0 && Boolean(c.uuid || c.id),
           categoria: 'compras',
           tipo: isCredito ? 'COMPRA CRÉDITO' : 'COMPRA',
           subtipo: isCredito ? 'Entrada de mercancía a crédito' : 'Entrada de inventario / Compra',
@@ -396,10 +412,130 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       // Ordenar por fecha cronológica descendente (más recientes primero)
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
+
+      // Enriquecer en segundo plano los movimientos recientes sin desglose (ventas en caja / compras)
+      const pendingDetails = movements
+        .filter((m) => m.needsDetailFetch && (m.categoria === 'ventas' || m.categoria === 'compras'))
+        .slice(0, 15);
+      if (pendingDetails.length > 0) {
+        Promise.allSettled(
+          pendingDetails.map(async (m) => {
+            const target = m.rawUuid || m.rawId;
+            if (!target) return null;
+            const detailData =
+              m.categoria === 'ventas'
+                ? await api.ventas.getById(target)
+                : await api.compras.getById(target);
+            const raw =
+              (Array.isArray(detailData?.detalles) && detailData.detalles) ||
+              (Array.isArray(detailData?.items) && detailData.items) ||
+              (Array.isArray(detailData?.venta_detalles) && detailData.venta_detalles) ||
+              (Array.isArray(detailData?.compra_detalles) && detailData.compra_detalles) ||
+              [];
+            const norm = normalizeDetalles(raw);
+            if (norm.length > 0) {
+              saveDetailsToCache(
+                m.categoria,
+                [
+                  m.rawUuid,
+                  m.rawId,
+                  buildRecordFingerprint(m.categoria, {
+                    tercero: m.tercero,
+                    total: m.montoFacturaUsd,
+                    fecha: m.fecha,
+                  }),
+                ],
+                norm,
+                userKey
+              );
+              return { id: m.id, detalles: norm };
+            }
+            return null;
+          })
+        ).then((results) => {
+          const updates = new Map();
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value) {
+              updates.set(r.value.id, r.value.detalles);
+            }
+          }
+          if (updates.size > 0) {
+            setKardexMovements((prev) =>
+              prev.map((m) => {
+                const det = updates.get(m.id);
+                if (!det) return m;
+                const totalUnidades = det.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+                return {
+                  ...m,
+                  detalles: det,
+                  needsDetailFetch: false,
+                  totalUnidades,
+                  stockDelta: m.categoria === 'ventas' ? -totalUnidades : totalUnidades,
+                  productosResumen: det.map((d) => `${d.cantidad}x ${d.producto}`).join(', '),
+                };
+              })
+            );
+          }
+        });
+      }
     } catch (e) {
       console.error('Error cargando kardex:', e);
     } finally {
       setKardexLoading(false);
+    }
+  };
+
+  const handleSelectMovement = async (m) => {
+    setSelectedMovement(m);
+    if (!m.needsDetailFetch || (m.categoria !== 'ventas' && m.categoria !== 'compras')) {
+      return;
+    }
+    const target = m.rawUuid || m.rawId;
+    if (!target) return;
+
+    setLoadingMovementDetail(true);
+    try {
+      const detailData =
+        m.categoria === 'ventas'
+          ? await api.ventas.getById(target)
+          : await api.compras.getById(target);
+      const raw =
+        (Array.isArray(detailData?.detalles) && detailData.detalles) ||
+        (Array.isArray(detailData?.items) && detailData.items) ||
+        (Array.isArray(detailData?.venta_detalles) && detailData.venta_detalles) ||
+        (Array.isArray(detailData?.compra_detalles) && detailData.compra_detalles) ||
+        [];
+      const norm = normalizeDetalles(raw);
+      if (norm.length > 0) {
+        const totalUnidades = norm.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+        const enriched = {
+          ...m,
+          detalles: norm,
+          needsDetailFetch: false,
+          totalUnidades,
+          stockDelta: m.categoria === 'ventas' ? -totalUnidades : totalUnidades,
+          productosResumen: norm.map((d) => `${d.cantidad}x ${d.producto}`).join(', '),
+        };
+        saveDetailsToCache(
+          m.categoria,
+          [
+            m.rawUuid,
+            m.rawId,
+            buildRecordFingerprint(m.categoria, {
+              tercero: m.tercero,
+              total: m.montoFacturaUsd,
+              fecha: m.fecha,
+            }),
+          ],
+          norm,
+          userKey
+        );
+        setSelectedMovement((curr) => (curr && curr.id === m.id ? enriched : curr));
+        setKardexMovements((prev) => prev.map((item) => (item.id === m.id ? enriched : item)));
+      }
+    } catch (e) {
+    } finally {
+      setLoadingMovementDetail(false);
     }
   };
 
@@ -1076,7 +1212,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                       <th className="py-3.5 px-3">Operación</th>
                       <th className="py-3.5 px-4">Producto(s) / Detalle</th>
                       <th className="py-3.5 px-3">Cliente / Proveedor</th>
-                      <th className="py-3.5 px-3">Stock</th>
+                      <th className="py-3.5 px-3">Cantidad</th>
                       <th className="py-3.5 px-4 text-right">Movimiento Caja ($)</th>
                       <th className="py-3.5 px-4 text-right">Equiv. BCV</th>
                       <th className="py-3.5 px-3 text-right">Ver</th>
@@ -1097,7 +1233,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                       return (
                         <tr
                           key={m.id}
-                          onClick={() => setSelectedMovement(m)}
+                          onClick={() => handleSelectMovement(m)}
                           className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
                         >
                           {/* Fecha y Comprobante */}
@@ -1323,7 +1459,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 <span className="font-extrabold text-slate-900">{selectedMovement.tercero}</span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-semibold">Impacto en Inventario:</span>
+                <span className="text-slate-500 font-semibold">Cantidad:</span>
                 {selectedMovement.afectaStock ? (
                   <span className={`font-mono font-extrabold ${
                     selectedMovement.stockDelta < 0 ? 'text-amber-800' : 'text-emerald-700'
@@ -1358,18 +1494,27 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 </div>
 
                 <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 bg-white overflow-hidden">
-                  {Array.isArray(selectedMovement.detalles) && selectedMovement.detalles.length > 0 ? (
+                  {loadingMovementDetail ? (
+                    <div className="p-6 text-center flex flex-col items-center justify-center gap-2 text-slate-400">
+                      <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                      <span className="text-[11px]">Cargando productos del movimiento...</span>
+                    </div>
+                  ) : Array.isArray(selectedMovement.detalles) && selectedMovement.detalles.length > 0 ? (
                     selectedMovement.detalles.map((d, idx) => (
                       <div key={idx} className="p-3 flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
                           <span className="font-bold text-slate-900 block truncate">{d.producto}</span>
                           <span className="text-[10px] text-slate-500 font-mono">
-                            {d.cantidad} uds × ${Number(d.precio || 0).toFixed(2)}
+                            {d.fromResumen
+                              ? `${d.cantidad} ${d.cantidad === 1 ? 'ud' : 'uds'}`
+                              : `${d.cantidad} ${d.cantidad === 1 ? 'ud' : 'uds'} × $${Number(d.precio || 0).toFixed(2)}`}
                           </span>
                         </div>
-                        <span className="font-mono font-extrabold text-slate-900 text-sm shrink-0">
-                          ${Number(d.total || 0).toFixed(2)}
-                        </span>
+                        {!d.fromResumen && (
+                          <span className="font-mono font-extrabold text-slate-900 text-sm shrink-0">
+                            ${Number(d.total || 0).toFixed(2)}
+                          </span>
+                        )}
                       </div>
                     ))
                   ) : (
