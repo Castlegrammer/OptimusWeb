@@ -20,7 +20,8 @@ import {
   Clock,
   Layers,
   ChevronRight,
-  Warehouse
+  Warehouse,
+  Percent
 } from 'lucide-react';
 import api from '../../services/api';
 import {
@@ -42,6 +43,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
   const [ventas, setVentas] = useState([]);
   const [compras, setCompras] = useState([]);
   const [gastos, setGastos] = useState([]);
+  const [usuariosLocal, setUsuariosLocal] = useState([]);
   const [productos, setProductos] = useState([]);
   const [clientes, setClientes] = useState([]);
   const [searchSale, setSearchSale] = useState('');
@@ -58,13 +60,14 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
     else setLoading(true);
 
     try {
-      const [ventasRes, comprasRes, prodRes, cliRes, whRes, gastosRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, prodRes, cliRes, whRes, gastosRes, usersRes] = await Promise.allSettled([
         api.ventas.getAll(1, 1000),
         api.compras.getAll(),
         api.productos.getAll(),
         api.clientes.getAll(),
         api.almacenes.getAll(),
-        api.gastos.getAll()
+        api.gastos.getAll(),
+        api.usuarios.getAll()
       ]);
 
       const salesData = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
@@ -73,6 +76,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       const clientsData = (cliRes.status === 'fulfilled' && Array.isArray(cliRes.value)) ? cliRes.value : [];
       const whData = (whRes.status === 'fulfilled' && Array.isArray(whRes.value)) ? whRes.value : [];
       const gastosData = (gastosRes.status === 'fulfilled' && Array.isArray(gastosRes.value)) ? gastosRes.value : [];
+      const usersData = (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value)) ? usersRes.value : [];
 
       setVentas(salesData);
       setCompras(purchasesData);
@@ -80,6 +84,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       setClientes(clientsData);
       setWarehouses(whData);
       setGastos(gastosData);
+      setUsuariosLocal(usersData);
 
       if (isManualRefresh) {
         showToast('Reportes financieros actualizados');
@@ -240,13 +245,61 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       costoMercanciaVendida = totalComprasUsd > 0 ? Math.min(totalComprasUsd, totalVentasUsd * 0.7) : (totalVentasUsd * 0.65);
     }
 
-    // 3. Utilidad Neta Real (Ventas - Costo Mercancía - Gastos Operativos)
-    const utilidadNetaUsd = totalVentasUsd - costoMercanciaVendida - totalGastosOperativosUsd;
+    // 2c. Comisiones de empleados de venta (solo para quienes tienen gana_comision activo)
+    const commissionedUsers = usuariosLocal.filter(
+      (u) => Boolean(u.gana_comision) && Number(u.porcentaje_comision || 0) > 0
+    );
+    const comisionesMap = new Map();
+    commissionedUsers.forEach((u) => {
+      comisionesMap.set(u.uuid, {
+        uuid: u.uuid,
+        nombre: u.nombre,
+        almacen_nombre: u.almacen_nombre || 'Sin asignar',
+        porcentaje: Number(u.porcentaje_comision) || 0,
+        ventasUsd: 0,
+        tickets: 0,
+        comisionUsd: 0,
+        comisionBs: 0,
+      });
+    });
+
+    filteredVentas.forEach((v) => {
+      const vUsd = Number(v.total ?? v.total_usd ?? 0);
+      if (vUsd <= 0) return;
+      const matchedEmp = commissionedUsers.find(
+        (u) =>
+          (v.vendedor_uuid && u.uuid === v.vendedor_uuid) ||
+          (v.vendedor_nombre && String(u.nombre || '').trim().toLowerCase() === String(v.vendedor_nombre).trim().toLowerCase())
+      );
+      if (!matchedEmp) return;
+      const entry = comisionesMap.get(matchedEmp.uuid);
+      if (entry) {
+        entry.ventasUsd += vUsd;
+        entry.tickets += 1;
+      }
+    });
+
+    const comisionesDetalle = Array.from(comisionesMap.values())
+      .map((entry) => {
+        const comUsd = Number(((entry.ventasUsd * entry.porcentaje) / 100).toFixed(2));
+        return {
+          ...entry,
+          comisionUsd: comUsd,
+          comisionBs: comUsd * bcvRate,
+        };
+      })
+      .sort((a, b) => b.comisionUsd - a.comisionUsd);
+
+    const totalComisionesUsd = comisionesDetalle.reduce((acc, c) => acc + c.comisionUsd, 0);
+    const totalComisionesBs = totalComisionesUsd * bcvRate;
+
+    // 3. Utilidad Neta Real (Ventas - Costo Mercancía - Gastos Operativos - Comisiones)
+    const utilidadNetaUsd = totalVentasUsd - costoMercanciaVendida - totalGastosOperativosUsd - totalComisionesUsd;
     const utilidadNetaBs = utilidadNetaUsd * bcvRate;
     const margenPorcentaje = totalVentasUsd > 0 ? ((utilidadNetaUsd / totalVentasUsd) * 100) : 0;
 
-    // 4. Flujo Neto de Caja (Ventas menos Compras de Mercancía menos Gastos Operativos)
-    const flujoCajaUsd = totalVentasUsd - totalComprasUsd - totalGastosOperativosUsd;
+    // 4. Flujo Neto de Caja (Ventas menos Compras de Mercancía menos Gastos Operativos menos Comisiones)
+    const flujoCajaUsd = totalVentasUsd - totalComprasUsd - totalGastosOperativosUsd - totalComisionesUsd;
     const flujoCajaBs = flujoCajaUsd * bcvRate;
 
     return {
@@ -258,6 +311,9 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       totalGastosOperativosUsd,
       totalGastosOperativosBs,
       totalGastosTickets: filteredGastos.length,
+      totalComisionesUsd,
+      totalComisionesBs,
+      comisionesDetalle,
       utilidadNetaUsd,
       utilidadNetaBs,
       margenPorcentaje,
@@ -267,7 +323,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       flujoCajaUsd,
       flujoCajaBs
     };
-  }, [filteredVentas, filteredCompras, filteredGastos, productosMap, bcvRate]);
+  }, [filteredVentas, filteredCompras, filteredGastos, usuariosLocal, productosMap, bcvRate]);
 
   // Ranking dinámico de Productos Más Vendidos
   const topProductos = useMemo(() => {
@@ -683,6 +739,72 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
         </div>
 
       </div>
+
+      {/* Comisiones de Empleados de Venta (visible cuando hay vendedores con comisión configurada) */}
+      {metrics.comisionesDetalle.length > 0 && (
+        <div className="bg-white/95 rounded-3xl border border-amber-200/80 p-5 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <Percent className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Comisiones de Empleados por Ventas</h3>
+                <p className="text-[11px] text-slate-500">
+                  Dinero destinado a comisiones en el período seleccionado (ya descontado de la Utilidad Neta Real).
+                </p>
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-[10px] font-bold uppercase text-amber-800">Total Comisiones</div>
+              <div className="text-base font-mono font-extrabold text-amber-800">
+                ${metrics.totalComisionesUsd.toFixed(2)}{' '}
+                <span className="text-[11px] font-normal text-slate-500">
+                  (Bs. {metrics.totalComisionesBs.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200/80 rounded-2xl">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-500 border-b border-slate-200/80">
+                <tr>
+                  <th className="py-2.5 px-4">Vendedor / Cajero</th>
+                  <th className="py-2.5 px-4">Sucursal</th>
+                  <th className="py-2.5 px-3 text-center">Ventas</th>
+                  <th className="py-2.5 px-4 text-right">Total Vendido</th>
+                  <th className="py-2.5 px-3 text-center">% Comisión</th>
+                  <th className="py-2.5 px-4 text-right">Comisión a Pagar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {metrics.comisionesDetalle.map((c) => (
+                  <tr key={c.uuid} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 font-bold text-slate-900">{c.nombre}</td>
+                    <td className="py-2.5 px-4 text-slate-600">{c.almacen_nombre}</td>
+                    <td className="py-2.5 px-3 text-center font-mono text-slate-700">{c.tickets}</td>
+                    <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-800">
+                      ${c.ventasUsd.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200 font-mono">
+                        {c.porcentaje}%
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono">
+                      <span className="font-extrabold text-amber-800 block">${c.comisionUsd.toFixed(2)}</span>
+                      <span className="text-[10px] text-slate-400">
+                        Bs. {c.comisionBs.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Grid: Arqueo por Método de Pago & Top Productos Más Vendidos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

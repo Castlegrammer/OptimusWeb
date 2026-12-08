@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   UserCheck,
   UserX,
+  Percent,
 } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
@@ -41,6 +42,8 @@ export default function UsuariosLocalPanel({ onNotify }) {
   const [password, setPassword] = useState('');
   const [rol, setRol] = useState('Cajero');
   const [almacenUuid, setAlmacenUuid] = useState('');
+  const [ganaComision, setGanaComision] = useState(false);
+  const [porcentajeComision, setPorcentajeComision] = useState('5');
   const [activo, setActivo] = useState(true);
   const [formError, setFormError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(null);
@@ -72,6 +75,8 @@ export default function UsuariosLocalPanel({ onNotify }) {
     setPassword('');
     setRol('Cajero');
     setAlmacenUuid(warehouses[0]?.uuid || '');
+    setGanaComision(false);
+    setPorcentajeComision('5');
     setActivo(true);
     setFormError('');
     setShowModal(true);
@@ -84,6 +89,8 @@ export default function UsuariosLocalPanel({ onNotify }) {
     setPassword('');
     setRol(u.rol || 'Cajero');
     setAlmacenUuid(u.almacen_uuid || warehouses[0]?.uuid || '');
+    setGanaComision(Boolean(u.gana_comision));
+    setPorcentajeComision(u.porcentaje_comision ? String(u.porcentaje_comision) : '5');
     setActivo(Boolean(u.activo));
     setFormError('');
     setShowModal(true);
@@ -108,6 +115,11 @@ export default function UsuariosLocalPanel({ onNotify }) {
       setFormError('Selecciona el almacén o local asignado.');
       return;
     }
+    const pctNum = ganaComision ? parseFloat(porcentajeComision) : 0;
+    if (ganaComision && (Number.isNaN(pctNum) || pctNum <= 0 || pctNum > 100)) {
+      setFormError('Ingresa un porcentaje de comisión válido entre 0.01% y 100%.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -116,6 +128,8 @@ export default function UsuariosLocalPanel({ onNotify }) {
           nombre: nombre.trim(),
           rol,
           almacen_uuid: almacenUuid,
+          gana_comision: ganaComision,
+          porcentaje_comision: ganaComision ? pctNum : 0,
           activo,
           ...(password.trim() ? { password: password.trim() } : {}),
         });
@@ -127,6 +141,8 @@ export default function UsuariosLocalPanel({ onNotify }) {
           password: password.trim(),
           rol,
           almacen_uuid: almacenUuid,
+          gana_comision: ganaComision,
+          porcentaje_comision: ganaComision ? pctNum : 0,
         });
         if (onNotify) onNotify(`Cajero "${nombre.trim()}" creado y asignado a su local.`);
       }
@@ -227,6 +243,7 @@ export default function UsuariosLocalPanel({ onNotify }) {
                   <th className="py-3.5 px-5">Usuario / Correo</th>
                   <th className="py-3.5 px-4">Rol</th>
                   <th className="py-3.5 px-4">Almacén / Local Asignado</th>
+                  <th className="py-3.5 px-4">Esquema de Pago</th>
                   <th className="py-3.5 px-4">Estado</th>
                   {!isSubUser && <th className="py-3.5 px-5 text-right">Acciones</th>}
                 </tr>
@@ -248,6 +265,16 @@ export default function UsuariosLocalPanel({ onNotify }) {
                         <Warehouse className="w-3.5 h-3.5" />
                         <span>{u.almacen_nombre || 'Sin asignar'}</span>
                       </span>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      {u.gana_comision ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200 font-mono">
+                          <Percent className="w-3 h-3 text-amber-600" />
+                          <span>Comisión {Number(u.porcentaje_comision || 0)}%</span>
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-400">Sueldo fijo</span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4">
                       <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -394,6 +421,58 @@ export default function UsuariosLocalPanel({ onNotify }) {
                     <option key={r.id} value={r.id}>{r.label}</option>
                   ))}
                 </select>
+              </div>
+
+              {/* Configuración de Comisión por Ventas */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ganaComision}
+                    onChange={(e) => setGanaComision(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-amber-600"
+                  />
+                  <span className="text-xs font-bold text-slate-800">
+                    Este empleado gana por comisión de ventas
+                  </span>
+                </label>
+
+                {ganaComision && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[1, 2, 3, 5, 10].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPorcentajeComision(String(preset))}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                            Number(porcentajeComision) === preset
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {preset}%
+                        </button>
+                      ))}
+                      <div className="relative w-24 ml-auto">
+                        <input
+                          type="number"
+                          min="0.01"
+                          max="100"
+                          step="0.01"
+                          required={ganaComision}
+                          value={porcentajeComision}
+                          onChange={(e) => setPorcentajeComision(e.target.value)}
+                          className="w-full px-2.5 py-1 pr-6 rounded-xl border border-slate-300 text-xs font-mono font-bold text-right"
+                        />
+                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">%</span>
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      El monto generado por sus ventas se calculará automáticamente en <strong>Reportes & Cierre de Caja</strong>.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
