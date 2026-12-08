@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ShoppingBag, ShoppingCart, Plus, Minus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package, Eye } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
+import { matchSyncDetallesToRecords } from '../../utils/detailsCache';
 
 const normalizeCompraDetalles = (rawList) => {
   if (!Array.isArray(rawList)) return [];
@@ -94,19 +95,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       const syncData = syncRes.status === 'fulfilled' && syncRes.value?.data ? syncRes.value.data : {};
       const localDetallesMap = getLocalDetallesMap();
 
-      const compraDetallesMap = new Map();
-      if (Array.isArray(syncData.compra_detalles)) {
-        for (const d of syncData.compra_detalles) {
-          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
-          const keys = [d.compra_uuid, d.compra_id, d.id_compra, d.IDCompra, d.CompraUUID]
-            .filter(Boolean)
-            .map((k) => String(k).toLowerCase());
-          for (const key of keys) {
-            if (!compraDetallesMap.has(key)) compraDetallesMap.set(key, []);
-            compraDetallesMap.get(key).push(d);
-          }
-        }
-      }
+      const compraDetallesMap = matchSyncDetallesToRecords(data, syncData, 'compras');
 
       if (Array.isArray(data)) {
         // Normalizar montos numéricos y adjuntar desglose de productos comprados

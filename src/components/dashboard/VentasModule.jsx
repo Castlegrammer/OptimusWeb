@@ -50,6 +50,7 @@ import {
   buildRecordFingerprint,
   saveDetailsToCache,
   lookupDetailsFromCache,
+  matchSyncDetallesToRecords,
 } from '../../utils/detailsCache';
 
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
@@ -139,23 +140,11 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       const rawSales = ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value) ? ventasRes.value : [];
       const syncData = syncRes.status === 'fulfilled' && syncRes.value?.data ? syncRes.value.data : {};
 
-      const ventaDetallesMap = new Map();
-      if (Array.isArray(syncData.venta_detalles)) {
-        for (const d of syncData.venta_detalles) {
-          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
-          const keys = [d.venta_uuid, d.venta_id, d.id_venta, d.IDVenta, d.VentaUUID]
-            .filter(Boolean)
-            .map((k) => String(k).toLowerCase());
-          for (const key of keys) {
-            if (!ventaDetallesMap.has(key)) ventaDetallesMap.set(key, []);
-            ventaDetallesMap.get(key).push(d);
-          }
-        }
-      }
+      const ventaDetallesMap = matchSyncDetallesToRecords(rawSales, syncData, 'ventas');
 
       const enrichedSales = rawSales.map((s) => {
-        const uuidKey = s.uuid ? String(s.uuid).toLowerCase() : '';
-        const idKey = s.id ? String(s.id).toLowerCase() : '';
+        const uuidKey = s.uuid ? String(s.uuid).trim().toLowerCase() : '';
+        const idKey = s.id !== undefined && s.id !== null ? String(s.id).trim().toLowerCase() : '';
         const serverRaw =
           (Array.isArray(s.detalles) && s.detalles.length > 0 && s.detalles) ||
           (Array.isArray(s.items) && s.items.length > 0 && s.items) ||
@@ -184,7 +173,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         return {
           ...s,
           detalles,
-          total_cantidad: totalCantidad || s.total_cantidad || 1,
+          total_cantidad: totalCantidad,
           productos_resumen: productosResumen,
         };
       });
@@ -911,7 +900,9 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   const methodMeta = getPaymentMethodMeta(resolvedMethod);
                   
                   const resumen = s.productos_resumen || (Array.isArray(s.detalles) && s.detalles.length > 0 ? s.detalles.map(d => `${d.cantidad}x ${d.producto}`).join(', ') : (s.concepto || 'Venta Mostrador'));
-                  const cantTotal = s.total_cantidad || (Array.isArray(s.detalles) && s.detalles.length > 0 ? s.detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 1), 0) : 1);
+                  const cantTotal = Array.isArray(s.detalles) && s.detalles.length > 0
+                    ? s.detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
+                    : (Number(s.total_cantidad) || 0);
 
                   return (
                     <tr
@@ -941,7 +932,9 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                           </span>
                           <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-slate-500">
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                            {cantTotal} {cantTotal === 1 ? 'unidad vendida' : 'unidades vendidas'}
+                            {cantTotal > 0
+                              ? `${cantTotal} ${cantTotal === 1 ? 'unidad vendida' : 'unidades vendidas'}`
+                              : 'Sin desglose sincronizado'}
                           </span>
                         </div>
                       </td>

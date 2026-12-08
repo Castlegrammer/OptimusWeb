@@ -126,3 +126,158 @@ export function lookupDetailsFromCache(type, record, userKey = 'default') {
     []
   );
 }
+
+function normalizeDateKey(val) {
+  if (!val) return '';
+  return String(val).trim().replace('T', ' ').replace(/\.\d+Z?$/i, '').replace(/Z$/i, '');
+}
+
+function parseDateMs(val) {
+  if (!val) return 0;
+  const s = normalizeDateKey(val);
+  const direct = Date.parse(s.replace(' ', 'T'));
+  if (!Number.isNaN(direct)) return direct;
+  // Formato DD/MM/YYYY [HH:MM[:SS]]
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (m) {
+    const [, dd, mm, yyyy, hh = '0', mi = '0', ss = '0'] = m;
+    return new Date(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss)).getTime();
+  }
+  return 0;
+}
+
+/**
+ * Empareja detalles de /sync/pull con ventas o compras.
+ * 1) Coincidencia directa por uuid / id (incluyendo variantes de columna de app móvil).
+ * 2) Respaldo para detalles huérfanos sincronizados desde móvil (cuando venta_uuid viene vacío
+ *    o venta_id es el ID local de SQLite): agrupa por clave local o fecha y cruza por fecha + total.
+ */
+export function matchSyncDetallesToRecords(records, syncData, type = 'ventas') {
+  const resultMap = new Map(); // recordKey -> normalized detalles[]
+  if (!Array.isArray(records) || records.length === 0 || !syncData || typeof syncData !== 'object') {
+    return resultMap;
+  }
+
+  const rawDetalles =
+    type === 'compras'
+      ? (syncData.compra_detalles || syncData.compras_detalles || syncData.detalles_compras || syncData.CompraDetalles || [])
+      : (syncData.venta_detalles || syncData.ventas_detalles || syncData.detalles_ventas || syncData.VentaDetalles || []);
+
+  if (!Array.isArray(rawDetalles) || rawDetalles.length === 0) {
+    return resultMap;
+  }
+
+  const activeDetalles = rawDetalles.filter((d) => d && Number(d.eliminado ?? d.Eliminado ?? 0) !== 1);
+
+  const getParentKeys = (d) => {
+    const candidates =
+      type === 'compras'
+        ? [d.compra_uuid, d.compra_id, d.id_compra, d.IDCompra, d.CompraUUID, d.compra, d.factura_uuid, d.factura_id]
+        : [d.venta_uuid, d.venta_id, d.id_venta, d.IDVenta, d.VentaUUID, d.venta, d.factura_uuid, d.factura_id];
+    return candidates
+      .filter((k) => k !== undefined && k !== null && String(k).trim() !== '' && String(k).trim() !== '0')
+      .map((k) => String(k).trim().toLowerCase());
+  };
+
+  // Mapa de claves conocidas de cada registro (uuid e id)
+  const keyToRecordIndex = new Map();
+  records.forEach((rec, idx) => {
+    if (rec?.uuid) keyToRecordIndex.set(String(rec.uuid).trim().toLowerCase(), idx);
+    if (rec?.id !== undefined && rec?.id !== null && String(rec.id).trim() !== '') {
+      keyToRecordIndex.set(String(rec.id).trim().toLowerCase(), idx);
+    }
+  });
+
+  // Paso 1: Emparejamiento directo
+  const matchedByIndex = new Map();
+  const orphanDetalles = [];
+
+  for (const d of activeDetalles) {
+    const pKeys = getParentKeys(d);
+    let matchedIdx = -1;
+    for (const k of pKeys) {
+      if (keyToRecordIndex.has(k)) {
+        matchedIdx = keyToRecordIndex.get(k);
+        break;
+      }
+    }
+    if (matchedIdx >= 0) {
+      if (!matchedByIndex.has(matchedIdx)) matchedByIndex.set(matchedIdx, []);
+      matchedByIndex.get(matchedIdx).push(d);
+    } else {
+      orphanDetalles.push({ detail: d, pKeys });
+    }
+  }
+
+  // Paso 2: Emparejar detalles huérfanos (p. ej. móvil sin venta_uuid o con ID local SQLite)
+  if (orphanDetalles.length > 0) {
+    const orphanGroups = new Map();
+    for (const { detail, pKeys } of orphanDetalles) {
+      const fechaNorm = normalizeDateKey(detail.fecha || detail.Fecha || detail.created_at || '');
+      const groupKey = pKeys[0] ? `pk:${pKeys[0]}` : (fechaNorm ? `dt:${fechaNorm}` : `solo:${detail.uuid || detail.id || Math.random()}`);
+      if (!orphanGroups.has(groupKey)) orphanGroups.set(groupKey, []);
+      orphanGroups.get(groupKey).push(detail);
+    }
+
+    const groupsArr = Array.from(orphanGroups.values()).map((items) => {
+      const normItems = normalizeLineItems(items);
+      const sumTotal = normItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+      const sampleDate = normalizeDateKey(items[0]?.fecha || items[0]?.Fecha || items[0]?.created_at || '');
+      const sampleMs = parseDateMs(sampleDate);
+      return { items, normItems, sumTotal, sampleDate, sampleMs, used: false };
+    });
+
+    records.forEach((rec, idx) => {
+      if (matchedByIndex.has(idx) && matchedByIndex.get(idx).length > 0) return;
+      if (Array.isArray(rec?.detalles) && rec.detalles.length > 0) return;
+
+      const recTotal = Number(rec?.total ?? rec?.Total ?? rec?.total_usd ?? rec?.monto ?? 0) || 0;
+      const recDate = normalizeDateKey(rec?.fecha || rec?.Fecha || rec?.created_at || '');
+      const recMs = parseDateMs(recDate);
+      const recDay = recDate.slice(0, 10);
+
+      // 2a. Coincidencia exacta de fecha + segundo
+      let best = groupsArr.find((g) => !g.used && g.sampleDate && recDate && g.sampleDate === recDate);
+
+      // 2b. Coincidencia por ventana de ±120s + total similar
+      if (!best && recMs > 0 && recTotal > 0) {
+        best = groupsArr.find(
+          (g) =>
+            !g.used &&
+            g.sampleMs > 0 &&
+            Math.abs(g.sampleMs - recMs) <= 120000 &&
+            Math.abs(g.sumTotal - recTotal) <= 0.15
+        );
+      }
+
+      // 2c. Coincidencia mismo día + total exacto (margen 0.02)
+      if (!best && recDay && recTotal > 0) {
+        best = groupsArr.find(
+          (g) =>
+            !g.used &&
+            g.sampleDate &&
+            g.sampleDate.slice(0, 10) === recDay &&
+            Math.abs(g.sumTotal - recTotal) <= 0.02
+        );
+      }
+
+      if (best) {
+        best.used = true;
+        matchedByIndex.set(idx, best.items);
+      }
+    });
+  }
+
+  // Construir mapa final indexado por uuid e id de cada registro
+  records.forEach((rec, idx) => {
+    const rawList = matchedByIndex.get(idx);
+    if (!rawList || rawList.length === 0) return;
+    const norm = normalizeLineItems(rawList);
+    if (norm.length === 0) return;
+    if (rec?.uuid) resultMap.set(String(rec.uuid).trim().toLowerCase(), norm);
+    if (rec?.id !== undefined && rec?.id !== null) resultMap.set(String(rec.id).trim().toLowerCase(), norm);
+  });
+
+  return resultMap;
+}
+

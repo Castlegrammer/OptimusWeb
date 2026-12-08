@@ -31,6 +31,7 @@ import {
   buildRecordFingerprint,
   saveDetailsToCache,
   lookupDetailsFromCache,
+  matchSyncDetallesToRecords,
 } from '../../utils/detailsCache';
 
 export default function InventarioModule({ bcvRate = 884.75 }) {
@@ -120,34 +121,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         }
       }
 
-      // Indexar detalles de ventas y compras por UUID / ID para enriquecer movimientos heredados o sin join
-      const ventaDetallesMap = new Map();
-      if (Array.isArray(syncData.venta_detalles)) {
-        for (const d of syncData.venta_detalles) {
-          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
-          const keys = [d.venta_uuid, d.venta_id, d.id_venta, d.IDVenta, d.VentaUUID]
-            .filter(Boolean)
-            .map((k) => String(k).toLowerCase());
-          for (const key of keys) {
-            if (!ventaDetallesMap.has(key)) ventaDetallesMap.set(key, []);
-            ventaDetallesMap.get(key).push(d);
-          }
-        }
-      }
-
-      const compraDetallesMap = new Map();
-      if (Array.isArray(syncData.compra_detalles)) {
-        for (const d of syncData.compra_detalles) {
-          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
-          const keys = [d.compra_uuid, d.compra_id, d.id_compra, d.IDCompra, d.CompraUUID]
-            .filter(Boolean)
-            .map((k) => String(k).toLowerCase());
-          for (const key of keys) {
-            if (!compraDetallesMap.has(key)) compraDetallesMap.set(key, []);
-            compraDetallesMap.get(key).push(d);
-          }
-        }
-      }
+      // Emparejar detalles de ventas y compras (por UUID/ID + respaldo por fecha y total para móvil)
+      const ventaDetallesMap = matchSyncDetallesToRecords(sales, syncData, 'ventas');
+      const compraDetallesMap = matchSyncDetallesToRecords(purchases, syncData, 'compras');
 
       const movements = [];
 
