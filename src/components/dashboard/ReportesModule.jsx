@@ -41,6 +41,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
   const [refreshing, setRefreshing] = useState(false);
   const [ventas, setVentas] = useState([]);
   const [compras, setCompras] = useState([]);
+  const [gastos, setGastos] = useState([]);
   const [productos, setProductos] = useState([]);
   const [clientes, setClientes] = useState([]);
   const [searchSale, setSearchSale] = useState('');
@@ -57,12 +58,13 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
     else setLoading(true);
 
     try {
-      const [ventasRes, comprasRes, prodRes, cliRes, whRes] = await Promise.allSettled([
+      const [ventasRes, comprasRes, prodRes, cliRes, whRes, gastosRes] = await Promise.allSettled([
         api.ventas.getAll(1, 1000),
         api.compras.getAll(),
         api.productos.getAll(),
         api.clientes.getAll(),
-        api.almacenes.getAll()
+        api.almacenes.getAll(),
+        api.gastos.getAll()
       ]);
 
       const salesData = (ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value)) ? ventasRes.value : [];
@@ -70,12 +72,14 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       const prodsData = (prodRes.status === 'fulfilled' && Array.isArray(prodRes.value)) ? prodRes.value : [];
       const clientsData = (cliRes.status === 'fulfilled' && Array.isArray(cliRes.value)) ? cliRes.value : [];
       const whData = (whRes.status === 'fulfilled' && Array.isArray(whRes.value)) ? whRes.value : [];
+      const gastosData = (gastosRes.status === 'fulfilled' && Array.isArray(gastosRes.value)) ? gastosRes.value : [];
 
       setVentas(salesData);
       setCompras(purchasesData);
       setProductos(prodsData);
       setClientes(clientsData);
       setWarehouses(whData);
+      setGastos(gastosData);
 
       if (isManualRefresh) {
         showToast('Reportes financieros actualizados');
@@ -156,6 +160,22 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
     });
   }, [compras, periodo]);
 
+  // Filtrar gastos operativos pagados por el período y sucursal seleccionados
+  const filteredGastos = useMemo(() => {
+    const activeWh = lockedWarehouseUuid || selectedWarehouse;
+    return gastos.filter(g => {
+      if (g.estado !== 'pagado') return false;
+      if (activeWh && activeWh !== 'todos' && g.almacen_uuid && g.almacen_uuid !== activeWh) {
+        return false;
+      }
+      const d = parseItemDate(g.fecha || g.updated_at);
+      if (periodo === 'hoy') return isToday(d);
+      if (periodo === 'semana') return isWithinLastDays(d, 7);
+      if (periodo === 'mes') return isThisMonth(d);
+      return true;
+    });
+  }, [gastos, periodo, selectedWarehouse, lockedWarehouseUuid]);
+
   // Mapa rápido de productos para lookup de costos
   const productosMap = useMemo(() => {
     const map = new Map();
@@ -200,12 +220,19 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       }
     });
 
-    // 2. Total Compras / Egresos
+    // 2. Total Compras de Mercancía
     let totalComprasUsd = 0;
     filteredCompras.forEach(c => {
       totalComprasUsd += Number(c.total ?? c.monto ?? 0);
     });
     const totalComprasBs = totalComprasUsd * bcvRate;
+
+    // 2b. Total Gastos Operativos Pagados (separados de compras de mercancía)
+    let totalGastosOperativosUsd = 0;
+    filteredGastos.forEach(g => {
+      totalGastosOperativosUsd += Number(g.monto_usd ?? 0);
+    });
+    const totalGastosOperativosBs = totalGastosOperativosUsd * bcvRate;
 
     // Si el costo de mercancía vendida dio 0 porque los productos no tenían costo cargado,
     // usamos las compras del período o una estimación contable prudente de reposición.
@@ -213,13 +240,13 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       costoMercanciaVendida = totalComprasUsd > 0 ? Math.min(totalComprasUsd, totalVentasUsd * 0.7) : (totalVentasUsd * 0.65);
     }
 
-    // 3. Utilidad Neta Real
-    const utilidadNetaUsd = totalVentasUsd - costoMercanciaVendida;
+    // 3. Utilidad Neta Real (Ventas - Costo Mercancía - Gastos Operativos)
+    const utilidadNetaUsd = totalVentasUsd - costoMercanciaVendida - totalGastosOperativosUsd;
     const utilidadNetaBs = utilidadNetaUsd * bcvRate;
     const margenPorcentaje = totalVentasUsd > 0 ? ((utilidadNetaUsd / totalVentasUsd) * 100) : 0;
 
-    // 4. Flujo Neto de Caja (Ventas menos Compras)
-    const flujoCajaUsd = totalVentasUsd - totalComprasUsd;
+    // 4. Flujo Neto de Caja (Ventas menos Compras de Mercancía menos Gastos Operativos)
+    const flujoCajaUsd = totalVentasUsd - totalComprasUsd - totalGastosOperativosUsd;
     const flujoCajaBs = flujoCajaUsd * bcvRate;
 
     return {
@@ -228,6 +255,9 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       totalTickets: filteredVentas.length,
       totalUnidadesVendidas,
       costoMercanciaVendida,
+      totalGastosOperativosUsd,
+      totalGastosOperativosBs,
+      totalGastosTickets: filteredGastos.length,
       utilidadNetaUsd,
       utilidadNetaBs,
       margenPorcentaje,
@@ -237,7 +267,7 @@ export default function ReportesModule({ bcvRate = 884.75 }) {
       flujoCajaUsd,
       flujoCajaBs
     };
-  }, [filteredVentas, filteredCompras, productosMap, bcvRate]);
+  }, [filteredVentas, filteredCompras, filteredGastos, productosMap, bcvRate]);
 
   // Ranking dinámico de Productos Más Vendidos
   const topProductos = useMemo(() => {

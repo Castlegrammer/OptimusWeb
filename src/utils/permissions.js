@@ -8,6 +8,7 @@ const ALL_MODULES = [
   'inventario',
   'almacenes',
   'compras',
+  'gastos',
   'categorias',
   'reportes',
   'proveedores',

@@ -3,6 +3,7 @@ import Sidebar from './Sidebar';
 import OverviewModule from './OverviewModule';
 import VentasModule from './VentasModule';
 import ComprasModule from './ComprasModule';
+import GastosModule from './GastosModule';
 import ProductosModule from './ProductosModule';
 import CategoriasModule from './CategoriasModule';
 import InventarioModule from './InventarioModule';
@@ -21,6 +22,7 @@ const VALID_MODULES = new Set([
   'inicio',
   'ventas',
   'compras',
+  'gastos',
   'productos',
   'categorias',
   'inventario',
@@ -125,7 +127,8 @@ export default function DashboardLayout({
   const moduleTitles = {
     inicio: 'Panel General & KPIs',
     ventas: 'Ventas & Facturación (POS)',
-    compras: 'Compras & Gastos',
+    compras: 'Compras de Mercancía',
+    gastos: 'Gastos Operativos & Recurrentes',
     productos: 'Catálogo de Productos',
     categorias: 'Familias & Categorías',
     inventario: 'Control de Inventario & Stock',
@@ -246,6 +249,7 @@ export default function DashboardLayout({
           {currentModule === 'inicio' && <OverviewModule onNavigate={setCurrentModule} bcvRate={bcvRate} />}
           {currentModule === 'ventas' && <VentasModule bcvRate={bcvRate} onOpenCalculator={() => setShowCalculator(true)} />}
           {currentModule === 'compras' && <ComprasModule bcvRate={bcvRate} />}
+          {currentModule === 'gastos' && permissions.isAdmin && <GastosModule bcvRate={bcvRate} />}
           {currentModule === 'productos' && <ProductosModule bcvRate={bcvRate} />}
           {currentModule === 'categorias' && <CategoriasModule />}
           {currentModule === 'inventario' && <InventarioModule bcvRate={bcvRate} />}

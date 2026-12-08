@@ -1107,6 +1107,47 @@ export const api = {
       });
     },
   },
+
+  // Gastos Operativos (Solo Administrador: nómina, alquiler, servicios, delivery, recurrentes y comprobantes)
+  gastos: {
+    async getAll() {
+      try {
+        const res = await request('/gastos');
+        if (Array.isArray(res?.data)) return res.data;
+        if (Array.isArray(res)) return res;
+      } catch (err) {
+        if (err.status && err.status !== 404 && err.status !== 501 && err.status !== 403) throw err;
+      }
+      return [];
+    },
+    async getComprobante(uuid) {
+      const res = await request(`/gastos/${uuid}/comprobante`);
+      return res?.data || res;
+    },
+    async create(gastoData) {
+      return await request('/gastos', {
+        method: 'POST',
+        body: JSON.stringify(gastoData),
+      });
+    },
+    async update(uuid, gastoData) {
+      return await request(`/gastos/${uuid}`, {
+        method: 'PUT',
+        body: JSON.stringify(gastoData),
+      });
+    },
+    async markPaid(uuid, payData = {}) {
+      return await request(`/gastos/${uuid}/pagar`, {
+        method: 'POST',
+        body: JSON.stringify(payData),
+      });
+    },
+    async delete(uuid) {
+      return await request(`/gastos/${uuid}`, {
+        method: 'DELETE',
+      });
+    },
+  },
 };
 
 export default api;
