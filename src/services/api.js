@@ -628,6 +628,8 @@ export const api = {
               fecha: c.fecha || '',
               total: Number(c.total ?? c.Total ?? 0),
               inicial: Number(c.inicial ?? c.Inicial ?? c.total ?? 0),
+              almacen_uuid: c.almacen_uuid || null,
+              almacen_nombre: c.almacen_nombre || '',
             }));
           }
         } catch (e) {}
@@ -639,23 +641,50 @@ export const api = {
       return res?.data || res;
     },
     async create(compraData) {
+      const normalizedDetalles = Array.isArray(compraData.detalles)
+        ? compraData.detalles.map((d) => ({
+            producto_uuid: d.producto_uuid || null,
+            producto_id: d.producto_id || null,
+            producto: d.producto || 'Producto',
+            cantidad: Number(d.cantidad) || 1,
+            precio: Number(d.precio ?? d.costo) || 0,
+            pvp: d.pvp !== undefined && d.pvp !== null ? Number(d.pvp) : null,
+            total: Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio ?? d.costo) || 0)),
+          }))
+        : [];
+
       const payload = {
         proveedor: compraData.proveedor || '',
         proveedor_uuid: compraData.proveedor_uuid || null,
         fecha: compraData.fecha || new Date().toISOString().split('T')[0],
         total: Number(compraData.total) || 0,
         inicial: Number(compraData.inicial !== undefined ? compraData.inicial : compraData.total) || 0,
+        ...(compraData.almacen_uuid ? { almacen_uuid: compraData.almacen_uuid } : {}),
+        ...(compraData.almacen_nombre ? { almacen_nombre: compraData.almacen_nombre } : {}),
+        ...(normalizedDetalles.length > 0 ? { detalles: normalizedDetalles } : {}),
       };
 
       let createdCompra = null;
       let cUuid = null;
+      let cId = null;
 
       try {
         createdCompra = await request('/compras', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        cUuid = createdCompra?.uuid || createdCompra?.data?.uuid;
+        cUuid =
+          createdCompra?.uuid ||
+          createdCompra?.data?.uuid ||
+          createdCompra?.compra?.uuid ||
+          createdCompra?.data?.compra?.uuid ||
+          null;
+        cId =
+          createdCompra?.id ||
+          createdCompra?.data?.id ||
+          createdCompra?.compra?.id ||
+          createdCompra?.data?.compra?.id ||
+          null;
       } catch (err) {
         cUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `com-${Date.now()}`;
         createdCompra = await request('/sync/push', {
@@ -669,6 +698,8 @@ export const api = {
                 fecha: payload.fecha,
                 total: payload.total,
                 inicial: payload.inicial,
+                almacen_uuid: payload.almacen_uuid || null,
+                almacen_nombre: payload.almacen_nombre || '',
                 eliminado: false,
               },
             ],
@@ -676,27 +707,62 @@ export const api = {
         });
       }
 
-      // Si la compra incluye detalles de productos (para sumar stock y sincronizar compra_detalles)
-      if (Array.isArray(compraData.detalles) && compraData.detalles.length > 0 && cUuid) {
-        const compraDetallesPayload = compraData.detalles.map((d, idx) => ({
-          uuid: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `cdet-${Date.now()}-${idx}`,
-          compra_uuid: cUuid,
-          producto_uuid: d.producto_uuid || null,
-          producto: d.producto || 'Producto',
-          cantidad: Number(d.cantidad) || 1,
-          precio: Number(d.precio ?? d.costo) || 0,
-          total: Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio ?? d.costo) || 0)),
-          fecha: payload.fecha,
-          eliminado: 0,
-        }));
+      // Garantizar que TODOS los productos comprados queden persistidos en compra_detalles
+      if (normalizedDetalles.length > 0 && (cUuid || cId)) {
         try {
-          await request('/sync/push', {
-            method: 'POST',
-            body: JSON.stringify({
-              dispositivo_id: 'web-dashboard-pos',
-              compra_detalles: compraDetallesPayload,
-            }),
-          });
+          let serverDetalles =
+            (Array.isArray(createdCompra?.detalles) && createdCompra.detalles) ||
+            (Array.isArray(createdCompra?.data?.detalles) && createdCompra.data.detalles) ||
+            (Array.isArray(createdCompra?.compra_detalles) && createdCompra.compra_detalles) ||
+            null;
+
+          if (!serverDetalles || serverDetalles.length < normalizedDetalles.length) {
+            try {
+              const verifyRes = await request(`/compras/${cUuid || cId}`);
+              const verifyData = verifyRes?.data || verifyRes;
+              if (Array.isArray(verifyData?.detalles)) {
+                serverDetalles = verifyData.detalles;
+              } else if (Array.isArray(verifyData?.compra_detalles)) {
+                serverDetalles = verifyData.compra_detalles;
+              } else if (Array.isArray(verifyData?.items)) {
+                serverDetalles = verifyData.items;
+              }
+            } catch (eVer) {}
+          }
+
+          const existingList = Array.isArray(serverDetalles) ? serverDetalles : [];
+          if (existingList.length < normalizedDetalles.length && cUuid) {
+            const existingNames = new Set(
+              existingList.map((d) => String(d.producto || d.Producto || '').trim().toLowerCase())
+            );
+            const missingItems =
+              existingList.length === 0
+                ? normalizedDetalles
+                : normalizedDetalles.filter(
+                    (d) => !existingNames.has(String(d.producto || '').trim().toLowerCase())
+                  );
+
+            if (missingItems.length > 0) {
+              const compraDetallesPayload = missingItems.map((d, idx) => ({
+                uuid: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `cdet-${Date.now()}-${idx}`,
+                compra_uuid: cUuid,
+                producto_uuid: d.producto_uuid || null,
+                producto: d.producto || 'Producto',
+                cantidad: Number(d.cantidad) || 1,
+                precio: Number(d.precio) || 0,
+                total: Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio) || 0)),
+                fecha: payload.fecha,
+                eliminado: 0,
+              }));
+              await request('/sync/push', {
+                method: 'POST',
+                body: JSON.stringify({
+                  dispositivo_id: 'web-dashboard-pos',
+                  compra_detalles: compraDetallesPayload,
+                }),
+              });
+            }
+          }
         } catch (eDet) {
           console.warn('Aviso sincronizando compra_detalles:', eDet);
         }

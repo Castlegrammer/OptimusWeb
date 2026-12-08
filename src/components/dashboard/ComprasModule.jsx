@@ -1,8 +1,21 @@
-import React, { useState, useEffect } from 'react';
-import { ShoppingBag, ShoppingCart, Plus, Minus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package, Eye } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { ShoppingBag, ShoppingCart, Plus, Minus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package, Eye, Warehouse } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
-import { matchSyncDetallesToRecords } from '../../utils/detailsCache';
+import {
+  matchSyncDetallesToRecords,
+  saveDetailsToCache,
+  lookupDetailsFromCache,
+  buildRecordFingerprint,
+} from '../../utils/detailsCache';
+import {
+  getProductKey,
+  getProductStockInWarehouse,
+  getWarehousesLocal,
+  getStockMapLocal,
+  saveStockMapLocal,
+  reconcileStockMap,
+} from '../../utils/warehouses';
 
 const normalizeCompraDetalles = (rawList) => {
   if (!Array.isArray(rawList)) return [];
@@ -29,10 +42,11 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const userKey = currentUser?.id || currentUser?.email || 'default';
   const COMPRAS_CACHE_KEY = `optimus360_compras_cache_${userKey}`;
   const COMPRAS_DETALLES_CACHE_KEY = `optimus360_compras_detalles_${userKey}`;
+  const COMPRAS_ALMACEN_CACHE_KEY = `optimus360_compras_almacen_${userKey}`;
 
-  const getLocalDetallesMap = () => {
+  const getLocalAlmacenMap = () => {
     try {
-      const raw = localStorage.getItem(COMPRAS_DETALLES_CACHE_KEY);
+      const raw = localStorage.getItem(COMPRAS_ALMACEN_CACHE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return parsed;
@@ -41,15 +55,19 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     return {};
   };
 
-  const saveLocalDetalles = (keys, detalles) => {
-    if (!Array.isArray(detalles) || detalles.length === 0) return;
+  const saveLocalAlmacen = (keys, almacenInfo) => {
+    if (!almacenInfo?.almacen_uuid && !almacenInfo?.almacen_nombre) return;
     try {
-      const map = getLocalDetallesMap();
+      const map = getLocalAlmacenMap();
       keys.filter(Boolean).forEach((k) => {
-        map[String(k).toLowerCase()] = detalles;
+        map[String(k).toLowerCase()] = almacenInfo;
       });
-      localStorage.setItem(COMPRAS_DETALLES_CACHE_KEY, JSON.stringify(map));
+      localStorage.setItem(COMPRAS_ALMACEN_CACHE_KEY, JSON.stringify(map));
     } catch (e) {}
+  };
+
+  const saveLocalDetalles = (keys, detalles) => {
+    saveDetailsToCache('compras', keys, detalles, userKey);
   };
 
   const [purchases, setPurchases] = useState(() => {
@@ -78,6 +96,62 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const [prodPvp, setProdPvp] = useState('');
   const [purchaseItems, setPurchaseItems] = useState([]);
 
+  // Almacén / Sucursal destino de la compra (bloqueado si es subusuario asignado a un local)
+  const lockedWarehouseUuid = currentUser?.es_subusuario ? (currentUser?.almacen_uuid || '') : '';
+  const [warehousesList, setWarehousesList] = useState(() => getWarehousesLocal(userKey));
+  const [warehouseStockMap, setWarehouseStockMap] = useState(null);
+  const [selectedWarehouseUuid, setSelectedWarehouseUuid] = useState(() => {
+    if (lockedWarehouseUuid) return lockedWarehouseUuid;
+    const localWhs = getWarehousesLocal(userKey);
+    const principal = localWhs.find((w) => w.es_principal) || localWhs[0];
+    return principal?.uuid || '';
+  });
+
+  const loadWarehousesAndStock = () => {
+    Promise.allSettled([api.almacenes.getAll(), api.almacenes.getStockMap()])
+      .then(([whsRes, sMapRes]) => {
+        const remoteWhs = whsRes.status === 'fulfilled' && Array.isArray(whsRes.value) && whsRes.value.length > 0
+          ? whsRes.value
+          : getWarehousesLocal(userKey);
+        setWarehousesList(remoteWhs);
+
+        if (sMapRes.status === 'fulfilled' && sMapRes.value) {
+          setWarehouseStockMap(sMapRes.value);
+        }
+
+        if (lockedWarehouseUuid) {
+          setSelectedWarehouseUuid(lockedWarehouseUuid);
+        } else if (remoteWhs.length > 0) {
+          setSelectedWarehouseUuid((prev) => {
+            if (prev && remoteWhs.some((w) => w.uuid === prev)) return prev;
+            const principal = remoteWhs.find((w) => w.es_principal) || remoteWhs[0];
+            return principal.uuid;
+          });
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadWarehousesAndStock();
+  }, [lockedWarehouseUuid]);
+
+  const effectiveStockMap = useMemo(() => {
+    const base = warehouseStockMap && typeof warehouseStockMap === 'object'
+      ? warehouseStockMap
+      : getStockMapLocal(userKey);
+    if (warehousesList.length === 0) return base;
+    return reconcileStockMap(productsList, warehousesList, base, []);
+  }, [warehouseStockMap, productsList, warehousesList, userKey]);
+
+  const resolveWarehouseName = (almacenUuid, fallbackName = '') => {
+    if (almacenUuid) {
+      const found = warehousesList.find((w) => w.uuid === almacenUuid);
+      if (found?.nombre) return found.nombre;
+    }
+    return fallbackName || '';
+  };
+
   const showNotification = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 4000);
@@ -93,7 +167,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
 
       const data = comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value) ? comprasRes.value : [];
       const syncData = syncRes.status === 'fulfilled' && syncRes.value?.data ? syncRes.value.data : {};
-      const localDetallesMap = getLocalDetallesMap();
+      const localAlmacenMap = getLocalAlmacenMap();
 
       const compraDetallesMap = matchSyncDetallesToRecords(data, syncData, 'compras');
 
@@ -102,17 +176,19 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         const normalized = data.map((item) => {
           const uuidKey = item.uuid ? String(item.uuid).toLowerCase() : '';
           const idKey = item.id ? String(item.id).toLowerCase() : '';
+          const cachedAlmacen = (uuidKey && localAlmacenMap[uuidKey]) || (idKey && localAlmacenMap[idKey]) || null;
           const rawDetalles =
             (Array.isArray(item.detalles) && item.detalles.length > 0 && item.detalles) ||
             (Array.isArray(item.items) && item.items.length > 0 && item.items) ||
             (Array.isArray(item.compra_detalles) && item.compra_detalles.length > 0 && item.compra_detalles) ||
+            (Array.isArray(item.productos) && item.productos.length > 0 && item.productos) ||
             (uuidKey && compraDetallesMap.get(uuidKey)) ||
             (idKey && compraDetallesMap.get(idKey)) ||
-            (uuidKey && localDetallesMap[uuidKey]) ||
-            (idKey && localDetallesMap[idKey]) ||
             [];
 
-          const detalles = normalizeCompraDetalles(rawDetalles);
+          const serverDetalles = normalizeCompraDetalles(rawDetalles);
+          const cachedDetalles = normalizeCompraDetalles(lookupDetailsFromCache('compras', item, userKey));
+          const detalles = cachedDetalles.length > serverDetalles.length ? cachedDetalles : serverDetalles;
           const totalCantidad = detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
           const productosResumen =
             detalles.length > 0
@@ -125,6 +201,8 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
             inicial: Number(item.inicial ?? item.Inicial ?? item.total ?? 0) || 0,
             proveedor: item.proveedor || item.Proveedor || 'Proveedor Directo',
             fecha: item.fecha || item.Fecha || 'Reciente',
+            almacen_uuid: item.almacen_uuid || cachedAlmacen?.almacen_uuid || null,
+            almacen_nombre: item.almacen_nombre || cachedAlmacen?.almacen_nombre || '',
             detalles,
             total_cantidad: totalCantidad,
             productos_resumen: productosResumen,
@@ -234,9 +312,18 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     setProdCost('');
     setProdPvp('');
     setAmount('');
-    api.productos.getAll().then(res => {
-      if (Array.isArray(res)) setProductsList(res);
-    }).catch(() => {});
+    if (lockedWarehouseUuid) {
+      setSelectedWarehouseUuid(lockedWarehouseUuid);
+    } else if (warehousesList.length > 0) {
+      const principal = warehousesList.find((w) => w.es_principal) || warehousesList[0];
+      setSelectedWarehouseUuid(principal.uuid);
+    }
+    loadWarehousesAndStock();
+    api.productos.getAll()
+      .then((prodsRes) => {
+        if (Array.isArray(prodsRes)) setProductsList(prodsRes);
+      })
+      .catch(() => {});
     setShowModal(true);
   };
 
@@ -409,6 +496,12 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       const cleanProv = supplier.trim() || 'Proveedor Directo';
       const matchProv = suppliersList.find(s => (s.nombre || s.name || '').toLowerCase() === cleanProv.toLowerCase());
       const todayDate = new Date().toISOString().split('T')[0];
+      const activeWhObj = warehousesList.find((w) => w.uuid === selectedWarehouseUuid)
+        || warehousesList.find((w) => w.es_principal)
+        || warehousesList[0]
+        || null;
+      const targetAlmacenUuid = lockedWarehouseUuid || selectedWarehouseUuid || activeWhObj?.uuid || null;
+      const targetAlmacenNombre = resolveWarehouseName(targetAlmacenUuid, currentUser?.almacen_nombre || activeWhObj?.nombre || '');
 
       const res = await api.compras.create({
         proveedor: cleanProv,
@@ -416,13 +509,41 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         total: numTotal,
         inicial: numTotal,
         fecha: todayDate,
+        almacen_uuid: targetAlmacenUuid,
+        almacen_nombre: targetAlmacenNombre,
         detalles: finalItems
       });
 
-      // Si se agregaron productos al carrito de compra, sumar stock y actualizar costo / PVP en MySQL
+      // Si se agregaron productos al carrito de compra, acreditar stock en el almacén destino y actualizar costo / PVP
+      const nextLocalStockMap = JSON.parse(JSON.stringify(effectiveStockMap || {}));
       for (const item of finalItems) {
         if (item.cantidad > 0 && (item.producto_id || item.producto_uuid)) {
-          const newStock = (Number(item.stock_actual) || 0) + Number(item.cantidad);
+          const qtyToAdd = Number(item.cantidad);
+          const newStock = (Number(item.stock_actual) || 0) + qtyToAdd;
+
+          if (targetAlmacenUuid) {
+            try {
+              await api.almacenes.createAjuste({
+                almacen_uuid: targetAlmacenUuid,
+                producto_uuid: item.producto_uuid || `PROD-${item.producto_id}`,
+                producto_nombre: item.producto,
+                tipo: 'ajuste_positivo',
+                cantidad: qtyToAdd,
+                motivo: `Ingreso por compra a proveedor: ${cleanProv}`,
+                costo_unitario: Number(item.precio) || 0,
+              });
+            } catch (eAdj) {
+              console.warn('Aviso acreditando stock en almacén destino:', eAdj);
+            }
+
+            const pKey = getProductKey({ uuid: item.producto_uuid, id: item.producto_id, nombre: item.producto });
+            if (pKey) {
+              if (!nextLocalStockMap[pKey]) nextLocalStockMap[pKey] = {};
+              const currWhQty = Number(nextLocalStockMap[pKey][targetAlmacenUuid] || 0);
+              nextLocalStockMap[pKey][targetAlmacenUuid] = Number((currWhQty + qtyToAdd).toFixed(4));
+            }
+          }
+
           try {
             await api.productos.update(item.producto_id || item.producto_uuid, {
               nombre: item.producto,
@@ -436,21 +557,44 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         }
       }
 
+      if (finalItems.length > 0 && targetAlmacenUuid) {
+        saveStockMapLocal(nextLocalStockMap, userKey);
+        setWarehouseStockMap(nextLocalStockMap);
+      }
+
       const normalizedFinalItems = normalizeCompraDetalles(finalItems);
+      const createdId =
+        res?.id || res?.data?.id || res?.compra?.id || res?.data?.compra?.id || Date.now();
+      const createdUuid =
+        res?.uuid || res?.data?.uuid || res?.compra?.uuid || res?.data?.compra?.uuid || `com-${Date.now()}`;
       const newPurchaseObj = {
-        id: res?.id || res?.data?.id || Date.now(),
-        uuid: res?.uuid || res?.data?.uuid || `com-${Date.now()}`,
+        id: createdId,
+        uuid: createdUuid,
         proveedor: cleanProv,
         total: numTotal,
         inicial: numTotal,
         fecha: todayDate,
+        almacen_uuid: targetAlmacenUuid,
+        almacen_nombre: targetAlmacenNombre,
         detalles: normalizedFinalItems,
         total_cantidad: normalizedFinalItems.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0),
         productos_resumen: normalizedFinalItems.map((d) => `${d.cantidad}x ${d.producto}`).join(', '),
       };
 
+      const compraFp = buildRecordFingerprint('compras', {
+        tercero: cleanProv,
+        total: numTotal,
+        fecha: res?.fecha || res?.data?.fecha || todayDate,
+      });
+
       if (normalizedFinalItems.length > 0) {
-        saveLocalDetalles([newPurchaseObj.uuid, newPurchaseObj.id], normalizedFinalItems);
+        saveLocalDetalles([newPurchaseObj.uuid, newPurchaseObj.id, compraFp], normalizedFinalItems);
+      }
+      if (targetAlmacenUuid || targetAlmacenNombre) {
+        saveLocalAlmacen([newPurchaseObj.uuid, newPurchaseObj.id, compraFp], {
+          almacen_uuid: targetAlmacenUuid,
+          almacen_nombre: targetAlmacenNombre,
+        });
       }
 
       // Actualizar inmediatamente en estado y caché
@@ -473,10 +617,13 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       setPurchaseItems([]);
       showNotification(
         finalItems.length > 0
-          ? `Compra de ${finalItems.length} producto(s) por $${numTotal.toFixed(2)} USD registrada y stock actualizado.`
+          ? `Compra de ${finalItems.length} producto(s) por $${numTotal.toFixed(2)} USD registrada y stock acreditado${targetAlmacenNombre ? ` en ${targetAlmacenNombre}` : ''}.`
           : `Factura de $${numTotal.toFixed(2)} USD registrada exitosamente.`
       );
       await fetchPurchases();
+      api.almacenes.getStockMap().then((sMap) => {
+        if (sMap) setWarehouseStockMap(sMap);
+      }).catch(() => {});
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('optimus:inventory_updated'));
         window.dispatchEvent(new CustomEvent('optimus:data_updated'));
@@ -519,16 +666,23 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   };
 
   const filtered = purchases.filter(p => {
+    if (lockedWarehouseUuid) {
+      const principalWh = warehousesList.find((w) => w.es_principal) || warehousesList[0];
+      const purchaseWh = p.almacen_uuid || (principalWh ? principalWh.uuid : '');
+      if (purchaseWh !== lockedWarehouseUuid) return false;
+    }
     const prov = p.proveedor || '';
     const id = String(p.id || p.uuid || '');
     const resumen = p.productos_resumen || '';
     const detNames = Array.isArray(p.detalles) ? p.detalles.map(d => d.producto || '').join(' ') : '';
+    const whName = resolveWarehouseName(p.almacen_uuid, p.almacen_nombre);
     const term = search.toLowerCase();
     return (
       prov.toLowerCase().includes(term) ||
       id.toLowerCase().includes(term) ||
       resumen.toLowerCase().includes(term) ||
-      detNames.toLowerCase().includes(term)
+      detNames.toLowerCase().includes(term) ||
+      whName.toLowerCase().includes(term)
     );
   });
 
@@ -639,6 +793,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                   const totalBs = (total * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                   const itemUuid = item.id || item.uuid;
                   const provName = item.proveedor || 'Proveedor Directo';
+                  const whName = resolveWarehouseName(item.almacen_uuid, item.almacen_nombre);
                   const detalles = Array.isArray(item.detalles) ? item.detalles : [];
                   const cantTotal = item.total_cantidad || detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
                   const resumen = item.productos_resumen || (detalles.length > 0 ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ') : '');
@@ -654,7 +809,15 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                         #{item.id ? String(item.id).padStart(4, '0') : (item.uuid ? String(item.uuid).substring(0, 8) : 'COMPRA')}
                       </td>
                       <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px] whitespace-nowrap">{item.fecha || 'Reciente'}</td>
-                      <td className="py-3.5 px-4 font-bold text-slate-900 whitespace-nowrap">{provName}</td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span className="font-bold text-slate-900 block">{provName}</span>
+                        {whName && (
+                          <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 text-[10px] font-semibold">
+                            <Warehouse className="w-2.5 h-2.5" />
+                            <span>{whName}</span>
+                          </span>
+                        )}
+                      </td>
                       <td className="py-3.5 px-4 min-w-[200px]">
                         {resumen ? (
                           <div className="flex flex-col gap-0.5">
@@ -759,6 +922,15 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                   <span className="text-slate-500 font-semibold">Fecha:</span>
                   <span className="font-mono text-slate-700">{viewingPurchase.fecha || 'Reciente'}</span>
                 </div>
+                {resolveWarehouseName(viewingPurchase.almacen_uuid, viewingPurchase.almacen_nombre) && (
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-500 font-semibold">Almacén Destino:</span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
+                      <Warehouse className="w-3 h-3" />
+                      <span>{resolveWarehouseName(viewingPurchase.almacen_uuid, viewingPurchase.almacen_nombre)}</span>
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-xs gap-2">
                   <span className="text-slate-500 font-semibold">Condición:</span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${isCredito ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
@@ -923,6 +1095,33 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                 <span className="text-[10px] text-slate-400 mt-1 block">Selecciona uno registrado o escribe uno nuevo</span>
               </div>
 
+              {/* Selector de Almacén / Sucursal Destino */}
+              {warehousesList.length > 0 && (
+                <div className="p-3 bg-blue-50/50 rounded-2xl border border-blue-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                    <Warehouse className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>Almacén / Sucursal de Destino:</span>
+                  </div>
+                  {lockedWarehouseUuid ? (
+                    <span className="px-3 py-1 rounded-xl bg-blue-100 text-blue-900 text-xs font-extrabold">
+                      {resolveWarehouseName(lockedWarehouseUuid, currentUser?.almacen_nombre || 'Local Asignado')} (Asignado)
+                    </span>
+                  ) : (
+                    <select
+                      value={selectedWarehouseUuid}
+                      onChange={(e) => setSelectedWarehouseUuid(e.target.value)}
+                      className="bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      {warehousesList.map((w) => (
+                        <option key={w.uuid} value={w.uuid}>
+                          {w.nombre} {w.es_principal ? '(Principal)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
               {/* Selector + Carrito de Productos */}
               <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -964,11 +1163,16 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                     className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 font-semibold cursor-pointer"
                   >
                     <option value="">-- Seleccionar producto ({filteredModalProducts.length}) --</option>
-                    {filteredModalProducts.map(p => (
-                      <option key={p.id || p.uuid} value={p.id || p.uuid}>
-                        {p.nombre} (Stock: {p.cantidad ?? 0} • Costo: ${Number(p.costo || 0).toFixed(2)})
-                      </option>
-                    ))}
+                    {filteredModalProducts.map(p => {
+                      const whStock = selectedWarehouseUuid && warehousesList.length > 0
+                        ? getProductStockInWarehouse(effectiveStockMap, p, selectedWarehouseUuid)
+                        : null;
+                      return (
+                        <option key={p.id || p.uuid} value={p.id || p.uuid}>
+                          {p.nombre} ({whStock !== null ? `Almacén: ${whStock} • Total: ${p.cantidad ?? 0}` : `Stock: ${p.cantidad ?? 0}`} • Costo: ${Number(p.costo || 0).toFixed(2)})
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -1046,7 +1250,16 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                                   {item.producto}
                                 </span>
                                 <span className="text-[10px] text-emerald-700 font-mono">
-                                  Stock: {item.stock_actual} → {item.stock_actual + Number(item.cantidad || 0)}
+                                  {selectedWarehouseUuid && warehousesList.length > 0 ? (() => {
+                                    const whCurr = getProductStockInWarehouse(
+                                      effectiveStockMap,
+                                      { uuid: item.producto_uuid, id: item.producto_id, nombre: item.producto },
+                                      selectedWarehouseUuid
+                                    );
+                                    return `Almacén: ${whCurr} → ${whCurr + Number(item.cantidad || 0)}`;
+                                  })() : (
+                                    `Stock: ${item.stock_actual} → ${item.stock_actual + Number(item.cantidad || 0)}`
+                                  )}
                                 </span>
                               </td>
                               <td className="py-2 px-2">

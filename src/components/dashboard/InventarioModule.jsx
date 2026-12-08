@@ -125,6 +125,69 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       const ventaDetallesMap = matchSyncDetallesToRecords(sales, syncData, 'ventas');
       const compraDetallesMap = matchSyncDetallesToRecords(purchases, syncData, 'compras');
 
+      // Helpers para excluir registros de creación de producto del Kardex (no son entradas/salidas operativas)
+      const PRODUCT_CREATION_TYPES = new Set([
+        'creacion',
+        'creacion_producto',
+        'producto_nuevo',
+        'stock_inicial',
+        'inventario_inicial',
+        'alta_producto',
+        'inicial',
+      ]);
+      const PRODUCT_CREATION_REGEX = /\b(creaci[oó]n(?:\s+de\s+producto)?|producto\s+nuevo|alta\s+de\s+producto|stock\s+inicial|inventario\s+inicial|registro\s+inicial|saldo\s+inicial|nuevo\s+producto|al\s+crear)\b/i;
+      const PURCHASE_INGRESO_REGEX = /^ingreso\s+por\s+compra\s+a\s+proveedor\s*:\s*(.*)$/i;
+
+      const isProductCreationAjuste = (aj) => {
+        const tipo = String(aj?.tipo || '').trim().toLowerCase();
+        const motivo = String(aj?.motivo || '').trim();
+        return PRODUCT_CREATION_TYPES.has(tipo) || PRODUCT_CREATION_REGEX.test(motivo);
+      };
+
+      const isProductCreationCompra = (c) => {
+        const tipo = String(c?.tipo || c?.origen || '').trim().toLowerCase();
+        if (PRODUCT_CREATION_TYPES.has(tipo)) return true;
+        const text = `${c?.concepto || ''} ${c?.productos_resumen || ''} ${c?.notas || ''}`.trim();
+        if (PRODUCT_CREATION_REGEX.test(text)) return true;
+        const prov = String(c?.proveedor || c?.Proveedor || '').trim();
+        return /^(stock\s+inicial|inventario\s+inicial|creaci[oó]n\s+de\s+producto|alta\s+de\s+producto)$/i.test(prov);
+      };
+
+      // Agrupar ajustes internos de ingreso por compra para usarlos como respaldo de detalles de compras
+      // y evitar duplicarlos como "AJUSTE (+)" separados en el Kardex
+      const purchaseAjustesByKey = new Map();
+      for (const aj of ajustes) {
+        if (!aj) continue;
+        const m = String(aj.motivo || '').trim().match(PURCHASE_INGRESO_REGEX);
+        if (!m) continue;
+        const provKey = (m[1] || '').trim().toLowerCase();
+        const dayKey = String(aj.fecha || '').trim().slice(0, 10);
+        const key = `${dayKey}|${provKey}`;
+        if (!purchaseAjustesByKey.has(key)) purchaseAjustesByKey.set(key, []);
+        const qty = Math.abs(Number(aj.diferencia) || Number(aj.cantidad) || 0);
+        const unitCost = Number(aj.costo_unitario) || 0;
+        if (qty > 0) {
+          purchaseAjustesByKey.get(key).push({
+            id: `ajdet-${aj.uuid || aj.id || Math.random()}`,
+            producto_uuid: aj.producto_uuid || null,
+            producto: aj.producto_nombre || 'Producto',
+            cantidad: qty,
+            precio: unitCost,
+            total: Math.abs(Number(aj.impacto_costo_usd) || (qty * unitCost)),
+          });
+        }
+      }
+
+      // Mapa local de almacenes asignados a compras (respaldo si backend aún no retorna almacen_nombre)
+      let localCompraAlmacenMap = {};
+      try {
+        const rawAlm = localStorage.getItem(`optimus360_compras_almacen_${userKey}`);
+        if (rawAlm) {
+          const parsedAlm = JSON.parse(rawAlm);
+          if (parsedAlm && typeof parsedAlm === 'object') localCompraAlmacenMap = parsedAlm;
+        }
+      } catch (e) {}
+
       const movements = [];
 
       // 1. Mapear VENTAS (Salida de mercancía + Ingreso real en caja según inicial pagada)
@@ -195,29 +258,58 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
 
       // 2. Mapear COMPRAS (Entrada de mercancía + Egreso de caja según inicial pagada)
       for (const c of purchases) {
+        if (!c || isProductCreationCompra(c)) continue;
         const totalUsd = Number(c.total ?? c.Total ?? c.monto ?? 0) || 0;
         const rawInicial = c.inicial !== undefined && c.inicial !== null ? Number(c.inicial) : totalUsd;
         const inicialUsd = Math.min(totalUsd, Math.max(0, Number.isNaN(rawInicial) ? totalUsd : rawInicial));
         const pendienteUsd = Math.max(0, totalUsd - inicialUsd);
         const isCredito = pendienteUsd > 0.009;
+        const provNombre = c.proveedor || c.Proveedor || 'Proveedor General';
+        const fechaCompra = c.fecha || c.created_at || 'Reciente';
 
         const rawDetalles =
           (Array.isArray(c.detalles) && c.detalles.length > 0 && c.detalles) ||
           (Array.isArray(c.items) && c.items.length > 0 && c.items) ||
           (Array.isArray(c.compra_detalles) && c.compra_detalles.length > 0 && c.compra_detalles) ||
+          (Array.isArray(c.productos) && c.productos.length > 0 && c.productos) ||
           (compraDetallesMap.get(String(c.uuid || '').toLowerCase()) ||
            compraDetallesMap.get(String(c.id || '').toLowerCase()) ||
            []);
         const serverDetalles = normalizeDetalles(rawDetalles);
         const cachedDetalles = normalizeDetalles(lookupDetailsFromCache('compras', c, userKey));
         const structuredDetalles = cachedDetalles.length > serverDetalles.length ? cachedDetalles : serverDetalles;
-        const detalles = structuredDetalles;
+
+        let detalles =
+          structuredDetalles.length > 0
+            ? structuredDetalles
+            : parseResumenToLineItems(c.productos_resumen || c.concepto);
+
+        if (detalles.length === 0) {
+          const ajFallbackKey = `${String(fechaCompra).trim().slice(0, 10)}|${provNombre.trim().toLowerCase()}`;
+          const ajItems = purchaseAjustesByKey.get(ajFallbackKey);
+          if (Array.isArray(ajItems) && ajItems.length > 0) {
+            detalles = normalizeDetalles(ajItems);
+          }
+        }
+
         const totalUnidades = detalles.length > 0
           ? detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
           : (Number(c.total_cantidad) || 0);
         const productosResumen = detalles.length > 0
           ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
           : (c.productos_resumen || 'Reposición / Factura de compra');
+
+        const compraFpKey = buildRecordFingerprint('compras', {
+          tercero: provNombre,
+          total: totalUsd,
+          fecha: fechaCompra,
+        }).toLowerCase();
+        const cachedAlm =
+          (c.uuid && localCompraAlmacenMap[String(c.uuid).toLowerCase()]) ||
+          (c.id && localCompraAlmacenMap[String(c.id).toLowerCase()]) ||
+          (compraFpKey && localCompraAlmacenMap[compraFpKey]) ||
+          null;
+        const almacenNombre = c.almacen_nombre || cachedAlm?.almacen_nombre || '';
 
         movements.push({
           id: `c-${c.uuid || c.id}`,
@@ -227,11 +319,12 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           categoria: 'compras',
           tipo: isCredito ? 'COMPRA CRÉDITO' : 'COMPRA',
           subtipo: isCredito ? 'Entrada de mercancía a crédito' : 'Entrada de inventario / Compra',
-          fecha: c.fecha || c.created_at || 'Reciente',
-          timestamp: parseTimestamp(c.fecha || c.created_at),
+          fecha: fechaCompra,
+          timestamp: parseTimestamp(fechaCompra),
           comprobante: c.id ? `#C-${String(c.id).padStart(4, '0')}` : `#C-${String(c.uuid || '').substring(0, 6)}`,
-          tercero: c.proveedor || c.Proveedor || 'Proveedor General',
+          tercero: provNombre,
           rolTercero: 'Proveedor',
+          almacenNombre,
           detalles,
           productosResumen,
           totalUnidades,
@@ -248,7 +341,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           badgeColor: 'bg-rose-100 text-rose-800 border-rose-300',
           explicacion: isCredito
             ? `Compra de mercancía por $${totalUsd.toFixed(2)}. Se pagaron $${inicialUsd.toFixed(2)} al momento y quedaron $${pendienteUsd.toFixed(2)} pendientes al proveedor.`
-            : `Compra de mercancía pagada al proveedor por $${totalUsd.toFixed(2)}. Suma unidades al inventario y registra el egreso de caja.`
+            : `Compra de mercancía pagada al proveedor por $${totalUsd.toFixed(2)}. Suma unidades al inventario${almacenNombre ? ` (${almacenNombre})` : ''} y registra el egreso de caja.`
         });
       }
 
@@ -347,6 +440,8 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       };
       for (const aj of ajustes) {
         if (!aj) continue;
+        // Excluir altas/creaciones de producto (no son movimientos) e ingresos ya registrados en Compras
+        if (isProductCreationAjuste(aj) || PURCHASE_INGRESO_REGEX.test(String(aj.motivo || '').trim())) continue;
         const diff = Number(aj.diferencia) || 0;
         const impactoUsd = Math.abs(Number(aj.impacto_costo_usd) || 0);
         const tipoLabel = ajLabelMap[aj.tipo] || 'AJUSTE INVENTARIO';
@@ -407,6 +502,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               (Array.isArray(detailData?.items) && detailData.items) ||
               (Array.isArray(detailData?.venta_detalles) && detailData.venta_detalles) ||
               (Array.isArray(detailData?.compra_detalles) && detailData.compra_detalles) ||
+              (Array.isArray(detailData?.productos) && detailData.productos) ||
               [];
             const norm = normalizeDetalles(raw);
             if (norm.length > 0) {
@@ -480,6 +576,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
         (Array.isArray(detailData?.items) && detailData.items) ||
         (Array.isArray(detailData?.venta_detalles) && detailData.venta_detalles) ||
         (Array.isArray(detailData?.compra_detalles) && detailData.compra_detalles) ||
+        (Array.isArray(detailData?.productos) && detailData.productos) ||
         [];
       const norm = normalizeDetalles(raw);
       if (norm.length > 0) {
@@ -1356,7 +1453,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedMovement(m);
+                                handleSelectMovement(m);
                               }}
                               className="p-1.5 rounded-xl text-slate-400 group-hover:text-blue-700 group-hover:bg-blue-100/70 transition-colors cursor-pointer"
                               title="Ver detalle completo del movimiento"
@@ -1434,6 +1531,12 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 <span className="text-slate-500 font-semibold">{selectedMovement.rolTercero}:</span>
                 <span className="font-extrabold text-slate-900">{selectedMovement.tercero}</span>
               </div>
+              {selectedMovement.almacenNombre && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-semibold">Almacén Destino:</span>
+                  <span className="font-bold text-blue-700">{selectedMovement.almacenNombre}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-slate-500 font-semibold">Cantidad:</span>
                 {selectedMovement.afectaStock ? (
