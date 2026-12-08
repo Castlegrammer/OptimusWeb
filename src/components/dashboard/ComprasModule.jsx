@@ -1,12 +1,55 @@
 import React, { useState, useEffect } from 'react';
-import { ShoppingBag, ShoppingCart, Plus, Minus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package } from 'lucide-react';
+import { ShoppingBag, ShoppingCart, Plus, Minus, Search, Truck, Check, FileText, X, Loader2, RefreshCw, Trash2, AlertCircle, CheckCircle2, Package, Eye } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
+
+const normalizeCompraDetalles = (rawList) => {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((d) => d && Number(d.eliminado ?? d.Eliminado ?? 0) !== 1)
+    .map((d, idx) => {
+      const cantidad = Number(d.cantidad ?? d.Cantidad ?? 1) || 1;
+      const precio = Number(d.precio ?? d.Precio ?? d.costo ?? d.Costo ?? 0) || 0;
+      const total = Number(d.total ?? d.Total) || (cantidad * precio);
+      return {
+        id: d.id || d.uuid || `cdet-${idx}`,
+        producto_uuid: d.producto_uuid || null,
+        producto: String(d.producto ?? d.Producto ?? d.nombre ?? 'Producto').trim() || 'Producto',
+        cantidad,
+        precio,
+        pvp: d.pvp !== undefined && d.pvp !== null ? Number(d.pvp) : null,
+        total,
+      };
+    });
+};
 
 export default function ComprasModule({ bcvRate = 884.75 }) {
   const currentUser = api.auth.getUser();
   const userKey = currentUser?.id || currentUser?.email || 'default';
   const COMPRAS_CACHE_KEY = `optimus360_compras_cache_${userKey}`;
+  const COMPRAS_DETALLES_CACHE_KEY = `optimus360_compras_detalles_${userKey}`;
+
+  const getLocalDetallesMap = () => {
+    try {
+      const raw = localStorage.getItem(COMPRAS_DETALLES_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (e) {}
+    return {};
+  };
+
+  const saveLocalDetalles = (keys, detalles) => {
+    if (!Array.isArray(detalles) || detalles.length === 0) return;
+    try {
+      const map = getLocalDetallesMap();
+      keys.filter(Boolean).forEach((k) => {
+        map[String(k).toLowerCase()] = detalles;
+      });
+      localStorage.setItem(COMPRAS_DETALLES_CACHE_KEY, JSON.stringify(map));
+    } catch (e) {}
+  };
 
   const [purchases, setPurchases] = useState(() => {
     try {
@@ -21,6 +64,8 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
+  const [viewingPurchase, setViewingPurchase] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [modalError, setModalError] = useState('');
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
   const [supplier, setSupplier] = useState('');
@@ -40,16 +85,62 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const fetchPurchases = async () => {
     setLoading(true);
     try {
-      const data = await api.compras.getAll();
+      const [comprasRes, syncRes] = await Promise.allSettled([
+        api.compras.getAll(),
+        api.sync.pull('2000-01-01'),
+      ]);
+
+      const data = comprasRes.status === 'fulfilled' && Array.isArray(comprasRes.value) ? comprasRes.value : [];
+      const syncData = syncRes.status === 'fulfilled' && syncRes.value?.data ? syncRes.value.data : {};
+      const localDetallesMap = getLocalDetallesMap();
+
+      const compraDetallesMap = new Map();
+      if (Array.isArray(syncData.compra_detalles)) {
+        for (const d of syncData.compra_detalles) {
+          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
+          const keys = [d.compra_uuid, d.compra_id, d.id_compra, d.IDCompra, d.CompraUUID]
+            .filter(Boolean)
+            .map((k) => String(k).toLowerCase());
+          for (const key of keys) {
+            if (!compraDetallesMap.has(key)) compraDetallesMap.set(key, []);
+            compraDetallesMap.get(key).push(d);
+          }
+        }
+      }
+
       if (Array.isArray(data)) {
-        // Normalizar montos numéricos para garantizar que no vengan undefined
-        const normalized = data.map(item => ({
-          ...item,
-          total: Number(item.total ?? item.Total ?? item.monto ?? item.Monto ?? 0) || 0,
-          inicial: Number(item.inicial ?? item.Inicial ?? item.total ?? 0) || 0,
-          proveedor: item.proveedor || item.Proveedor || 'Proveedor Directo',
-          fecha: item.fecha || item.Fecha || 'Reciente'
-        }));
+        // Normalizar montos numéricos y adjuntar desglose de productos comprados
+        const normalized = data.map((item) => {
+          const uuidKey = item.uuid ? String(item.uuid).toLowerCase() : '';
+          const idKey = item.id ? String(item.id).toLowerCase() : '';
+          const rawDetalles =
+            (Array.isArray(item.detalles) && item.detalles.length > 0 && item.detalles) ||
+            (Array.isArray(item.items) && item.items.length > 0 && item.items) ||
+            (Array.isArray(item.compra_detalles) && item.compra_detalles.length > 0 && item.compra_detalles) ||
+            (uuidKey && compraDetallesMap.get(uuidKey)) ||
+            (idKey && compraDetallesMap.get(idKey)) ||
+            (uuidKey && localDetallesMap[uuidKey]) ||
+            (idKey && localDetallesMap[idKey]) ||
+            [];
+
+          const detalles = normalizeCompraDetalles(rawDetalles);
+          const totalCantidad = detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+          const productosResumen =
+            detalles.length > 0
+              ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
+              : (item.productos_resumen || '');
+
+          return {
+            ...item,
+            total: Number(item.total ?? item.Total ?? item.monto ?? item.Monto ?? 0) || 0,
+            inicial: Number(item.inicial ?? item.Inicial ?? item.total ?? 0) || 0,
+            proveedor: item.proveedor || item.Proveedor || 'Proveedor Directo',
+            fecha: item.fecha || item.Fecha || 'Reciente',
+            detalles,
+            total_cantidad: totalCantidad,
+            productos_resumen: productosResumen,
+          };
+        });
 
         if (normalized.length > 0) {
           setPurchases(normalized);
@@ -67,6 +158,67 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
       console.error('Error al cargar compras:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleViewPurchase = async (purchase) => {
+    setViewingPurchase(purchase);
+    if (Array.isArray(purchase.detalles) && purchase.detalles.length > 0) {
+      return;
+    }
+
+    const targetId = purchase.uuid || purchase.id;
+    if (!targetId) return;
+
+    setLoadingDetail(true);
+    try {
+      let fetchedDetalles = [];
+      try {
+        const detailData = await api.compras.getById(targetId);
+        const raw =
+          (Array.isArray(detailData?.detalles) && detailData.detalles) ||
+          (Array.isArray(detailData?.items) && detailData.items) ||
+          (Array.isArray(detailData?.compra_detalles) && detailData.compra_detalles) ||
+          [];
+        fetchedDetalles = normalizeCompraDetalles(raw);
+      } catch (e) {}
+
+      if (fetchedDetalles.length === 0) {
+        try {
+          const syncRes = await api.sync.pull('2000-01-01');
+          const allDet = syncRes?.data?.compra_detalles || [];
+          const uuidKey = purchase.uuid ? String(purchase.uuid).toLowerCase() : '';
+          const idKey = purchase.id ? String(purchase.id).toLowerCase() : '';
+          const matched = allDet.filter((d) => {
+            if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) return false;
+            const keys = [d.compra_uuid, d.compra_id, d.id_compra, d.IDCompra, d.CompraUUID]
+              .filter(Boolean)
+              .map((k) => String(k).toLowerCase());
+            return (uuidKey && keys.includes(uuidKey)) || (idKey && keys.includes(idKey));
+          });
+          fetchedDetalles = normalizeCompraDetalles(matched);
+        } catch (e2) {}
+      }
+
+      if (fetchedDetalles.length > 0) {
+        const totalCantidad = fetchedDetalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+        const productosResumen = fetchedDetalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ');
+        saveLocalDetalles([purchase.uuid, purchase.id], fetchedDetalles);
+        const enriched = {
+          ...purchase,
+          detalles: fetchedDetalles,
+          total_cantidad: totalCantidad,
+          productos_resumen: productosResumen,
+        };
+        setViewingPurchase((curr) =>
+          curr && (curr.uuid || curr.id) === (purchase.uuid || purchase.id) ? enriched : curr
+        );
+        setPurchases((prev) =>
+          prev.map((p) => ((p.uuid || p.id) === (purchase.uuid || purchase.id) ? enriched : p))
+        );
+      }
+    } finally {
+      setLoadingDetail(false);
     }
   };
 
@@ -295,14 +447,22 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
         }
       }
 
+      const normalizedFinalItems = normalizeCompraDetalles(finalItems);
       const newPurchaseObj = {
         id: res?.id || res?.data?.id || Date.now(),
         uuid: res?.uuid || res?.data?.uuid || `com-${Date.now()}`,
         proveedor: cleanProv,
         total: numTotal,
         inicial: numTotal,
-        fecha: todayDate
+        fecha: todayDate,
+        detalles: normalizedFinalItems,
+        total_cantidad: normalizedFinalItems.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0),
+        productos_resumen: normalizedFinalItems.map((d) => `${d.cantidad}x ${d.producto}`).join(', '),
       };
+
+      if (normalizedFinalItems.length > 0) {
+        saveLocalDetalles([newPurchaseObj.uuid, newPurchaseObj.id], normalizedFinalItems);
+      }
 
       // Actualizar inmediatamente en estado y caché
       setPurchases(prev => {
@@ -372,8 +532,15 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
   const filtered = purchases.filter(p => {
     const prov = p.proveedor || '';
     const id = String(p.id || p.uuid || '');
+    const resumen = p.productos_resumen || '';
+    const detNames = Array.isArray(p.detalles) ? p.detalles.map(d => d.producto || '').join(' ') : '';
     const term = search.toLowerCase();
-    return prov.toLowerCase().includes(term) || id.toLowerCase().includes(term);
+    return (
+      prov.toLowerCase().includes(term) ||
+      id.toLowerCase().includes(term) ||
+      resumen.toLowerCase().includes(term) ||
+      detNames.toLowerCase().includes(term)
+    );
   });
 
   const totalSpent = purchases.reduce((sum, p) => {
@@ -445,7 +612,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar factura por proveedor o número de documento..."
+          placeholder="Buscar factura por proveedor, producto o número de documento..."
           className="w-full bg-white border border-slate-300/80 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs"
         />
       </div>
@@ -471,9 +638,10 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                   <th className="py-3.5 px-5">Ref / ID</th>
                   <th className="py-3.5 px-4">Fecha</th>
                   <th className="py-3.5 px-4">Proveedor</th>
+                  <th className="py-3.5 px-4">Productos Comprados</th>
                   <th className="py-3.5 px-4">Total USD</th>
                   <th className="py-3.5 px-4">Total en Bs (BCV)</th>
-                  <th className="py-3.5 px-5 text-right">Acción</th>
+                  <th className="py-3.5 px-5 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -482,24 +650,66 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                   const totalBs = (total * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                   const itemUuid = item.id || item.uuid;
                   const provName = item.proveedor || 'Proveedor Directo';
+                  const detalles = Array.isArray(item.detalles) ? item.detalles : [];
+                  const cantTotal = item.total_cantidad || detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+                  const resumen = item.productos_resumen || (detalles.length > 0 ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ') : '');
 
                   return (
-                    <tr key={itemUuid} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3.5 px-5 font-mono font-bold text-blue-600">
+                    <tr
+                      key={itemUuid}
+                      onClick={() => handleViewPurchase(item)}
+                      className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
+                      title="Toca para ver el detalle completo de esta compra"
+                    >
+                      <td className="py-3.5 px-5 font-mono font-bold text-blue-600 whitespace-nowrap">
                         #{item.id ? String(item.id).padStart(4, '0') : (item.uuid ? String(item.uuid).substring(0, 8) : 'COMPRA')}
                       </td>
-                      <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px]">{item.fecha || 'Reciente'}</td>
-                      <td className="py-3.5 px-4 font-bold text-slate-900">{provName}</td>
-                      <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm">${total.toFixed(2)}</td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-800">Bs. {totalBs}</td>
-                      <td className="py-3.5 px-5 text-right">
-                        <button
-                          onClick={() => handleDelete(itemUuid, provName)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                          title="Eliminar factura de compra"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px] whitespace-nowrap">{item.fecha || 'Reciente'}</td>
+                      <td className="py-3.5 px-4 font-bold text-slate-900 whitespace-nowrap">{provName}</td>
+                      <td className="py-3.5 px-4 min-w-[200px]">
+                        {resumen ? (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-semibold text-slate-900 text-xs line-clamp-2" title={resumen}>
+                              {resumen}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-slate-500">
+                              <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                              {detalles.length > 0 ? `${detalles.length} ${detalles.length === 1 ? 'producto' : 'productos'} • ` : ''}
+                              {cantTotal} {cantTotal === 1 ? 'unidad' : 'unidades'}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 italic">Toca para ver detalle</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm whitespace-nowrap">${total.toFixed(2)}</td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-800 whitespace-nowrap">Bs. {totalBs}</td>
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 justify-end">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleViewPurchase(item);
+                            }}
+                            className="px-2.5 py-1 text-slate-600 hover:text-blue-700 bg-slate-100 hover:bg-blue-50 border border-slate-200 rounded-xl transition-all font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            title="Ver productos comprados"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Ver Detalle</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDelete(itemUuid, provName);
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                            title="Eliminar factura de compra"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -509,6 +719,163 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
           </div>
         )}
       </div>
+
+      {/* Modal Ver Detalle Completo de Compra */}
+      {viewingPurchase && (() => {
+        const totalUsd = Number(viewingPurchase.total ?? viewingPurchase.Total ?? viewingPurchase.monto ?? 0) || 0;
+        const inicialUsd = Number(viewingPurchase.inicial ?? viewingPurchase.Inicial ?? totalUsd) || 0;
+        const pendienteUsd = Math.max(0, totalUsd - inicialUsd);
+        const isCredito = pendienteUsd > 0.009;
+        const detalles = Array.isArray(viewingPurchase.detalles) ? viewingPurchase.detalles : [];
+        const totalUnidades = detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+
+        return (
+          <div
+            onClick={() => setViewingPurchase(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 max-w-lg w-full relative shadow-2xl text-xs space-y-4 max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
+                    <ShoppingBag className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Factura de Compra #{viewingPurchase.id ? String(viewingPurchase.id).padStart(4, '0') : (viewingPurchase.uuid ? String(viewingPurchase.uuid).substring(0, 8) : '')}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">{viewingPurchase.fecha || 'Compra Registrada'}</p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setViewingPurchase(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Resumen Proveedor y Estado */}
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-slate-500 font-semibold">Proveedor:</span>
+                  <span className="font-extrabold text-slate-900 text-right">{viewingPurchase.proveedor || 'Proveedor Directo'}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-slate-500 font-semibold">Fecha:</span>
+                  <span className="font-mono text-slate-700">{viewingPurchase.fecha || 'Reciente'}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-slate-500 font-semibold">Condición:</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${isCredito ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
+                    {isCredito ? 'Compra a Crédito' : 'Pagada al Contado'}
+                  </span>
+                </div>
+                {detalles.length > 0 && (
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-500 font-semibold">Artículos / Unidades:</span>
+                    <span className="font-mono font-bold text-blue-700">
+                      {detalles.length} {detalles.length === 1 ? 'producto' : 'productos'} ({totalUnidades} {totalUnidades === 1 ? 'unidad' : 'unidades'})
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Desglose de Productos Comprados */}
+              <div className="space-y-2">
+                <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Productos Comprados en esta Factura:</span>
+                </h4>
+
+                <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 bg-white overflow-hidden">
+                  {loadingDetail ? (
+                    <div className="p-6 text-center flex flex-col items-center justify-center gap-2 text-slate-400">
+                      <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                      <span className="text-[11px]">Cargando productos de la compra...</span>
+                    </div>
+                  ) : detalles.length > 0 ? (
+                    detalles.map((d, idx) => {
+                      const lineTotalUsd = Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio) || 0));
+                      const lineTotalBs = (lineTotalUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                      return (
+                        <div key={d.id || idx} className="p-3 flex items-center justify-between gap-3 text-xs hover:bg-slate-50/70">
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold text-slate-900 block truncate">{d.producto}</span>
+                            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                              <span className="text-[10px] text-slate-500 font-mono">
+                                {d.cantidad} {d.cantidad === 1 ? 'ud' : 'uds'} × ${Number(d.precio || 0).toFixed(2)} costo
+                              </span>
+                              {d.pvp !== null && d.pvp > 0 && (
+                                <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-md">
+                                  PVP: ${Number(d.pvp).toFixed(2)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="font-mono font-extrabold text-slate-900 text-sm block">
+                              ${lineTotalUsd.toFixed(2)}
+                            </span>
+                            <span className="font-mono text-[10px] text-emerald-700 block">
+                              Bs. {lineTotalBs}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="p-5 text-center text-slate-500 space-y-1">
+                      <Package className="w-6 h-6 text-slate-300 mx-auto" />
+                      <p className="font-semibold text-xs text-slate-700">
+                        {viewingPurchase.productos_resumen || 'Factura registrada sin productos detallados'}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        Esta compra fue guardada únicamente con el monto total de la factura.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Totales */}
+              <div className="p-4 bg-blue-50/80 rounded-2xl border border-blue-200 space-y-1.5 font-mono">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-900 font-sans">Total Factura (USD):</span>
+                  <strong className="text-base text-slate-950 font-extrabold">
+                    ${totalUsd.toFixed(2)}
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-blue-200/70">
+                  <span className="text-emerald-900 font-semibold font-sans">Total en Bolívares (BCV):</span>
+                  <strong className="text-emerald-900 font-bold">
+                    Bs. {(totalUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </strong>
+                </div>
+                {isCredito && (
+                  <div className="flex items-center justify-between text-[11px] pt-1 border-t border-blue-200/70">
+                    <span className="text-slate-600 font-sans">Pagado: <strong>${inicialUsd.toFixed(2)}</strong></span>
+                    <span className="text-amber-800 font-sans font-bold">Pendiente: ${pendienteUsd.toFixed(2)}</span>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setViewingPurchase(null)}
+                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold transition-colors cursor-pointer"
+              >
+                Cerrar Detalle
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Registrar Compra con Carrito Multi-Producto */}
       {showModal && (

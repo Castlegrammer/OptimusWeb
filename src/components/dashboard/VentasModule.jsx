@@ -45,9 +45,78 @@ import {
   reconcileStockMap,
 } from '../../utils/warehouses';
 
+const normalizeVentaDetalles = (rawList) => {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((d) => d && Number(d.eliminado ?? d.Eliminado ?? 0) !== 1)
+    .map((d, idx) => {
+      const cantidad = Number(d.cantidad ?? d.Cantidad ?? 1) || 1;
+      const precio = Number(d.precio ?? d.Precio ?? d.precio_unitario ?? d.PrecioUnitario ?? 0) || 0;
+      const total = Number(d.total ?? d.Total ?? d.subtotal ?? d.Subtotal) || (cantidad * precio);
+      return {
+        id: d.id || d.uuid || `vdet-${idx}`,
+        producto_uuid: d.producto_uuid || null,
+        producto_id: d.producto_id || null,
+        producto: String(d.producto ?? d.Producto ?? d.nombre ?? d.Nombre ?? 'Producto').trim() || 'Producto',
+        cantidad,
+        precio,
+        total,
+      };
+    });
+};
+
+const parseResumenToItems = (resumen) => {
+  if (!resumen || typeof resumen !== 'string') return [];
+  const trimmed = resumen.trim();
+  if (!trimmed || /^venta\s+(mostrador|en\s+caja|general)$/i.test(trimmed)) return [];
+  return trimmed
+    .split(/[,;\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part, idx) => {
+      const match = part.match(/^(\d+(?:[.,]\d+)?)\s*x\s+(.+)$/i);
+      if (match) {
+        return {
+          id: `res-${idx}`,
+          cantidad: parseFloat(match[1].replace(',', '.')) || 1,
+          producto: match[2].trim(),
+        };
+      }
+      return {
+        id: `res-${idx}`,
+        cantidad: null,
+        producto: part,
+      };
+    });
+};
+
 export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const currentUser = api.auth.getUser();
   const userKey = currentUser?.id || currentUser?.email || 'default';
+  const VENTAS_DETALLES_CACHE_KEY = `optimus360_ventas_detalles_${userKey}`;
+
+  const getLocalVentaDetallesMap = () => {
+    try {
+      const raw = localStorage.getItem(VENTAS_DETALLES_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (e) {}
+    return {};
+  };
+
+  const saveLocalVentaDetalles = (keys, detalles) => {
+    if (!Array.isArray(detalles) || detalles.length === 0) return;
+    try {
+      const map = getLocalVentaDetallesMap();
+      keys.filter(Boolean).forEach((k) => {
+        map[String(k).toLowerCase()] = detalles;
+      });
+      localStorage.setItem(VENTAS_DETALLES_CACHE_KEY, JSON.stringify(map));
+    } catch (e) {}
+  };
+
   const [salesList, setSalesList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -58,6 +127,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [quickScanCode, setQuickScanCode] = useState('');
   const [viewingSale, setViewingSale] = useState(null);
+  const [loadingSaleDetail, setLoadingSaleDetail] = useState(false);
   const [modalError, setModalError] = useState('');
   const [toast, setToast] = useState(null); // { type: 'success' | 'error', message: '' }
 
@@ -118,12 +188,128 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
   const fetchSales = async () => {
     setLoading(true);
     try {
-      const data = await api.ventas.getAll();
-      setSalesList(Array.isArray(data) ? data : []);
+      const [ventasRes, syncRes] = await Promise.allSettled([
+        api.ventas.getAll(1, 200),
+        api.sync.pull('2000-01-01'),
+      ]);
+
+      const rawSales = ventasRes.status === 'fulfilled' && Array.isArray(ventasRes.value) ? ventasRes.value : [];
+      const syncData = syncRes.status === 'fulfilled' && syncRes.value?.data ? syncRes.value.data : {};
+      const localDetallesMap = getLocalVentaDetallesMap();
+
+      const ventaDetallesMap = new Map();
+      if (Array.isArray(syncData.venta_detalles)) {
+        for (const d of syncData.venta_detalles) {
+          if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) continue;
+          const keys = [d.venta_uuid, d.venta_id, d.id_venta, d.IDVenta, d.VentaUUID]
+            .filter(Boolean)
+            .map((k) => String(k).toLowerCase());
+          for (const key of keys) {
+            if (!ventaDetallesMap.has(key)) ventaDetallesMap.set(key, []);
+            ventaDetallesMap.get(key).push(d);
+          }
+        }
+      }
+
+      const enrichedSales = rawSales.map((s) => {
+        const uuidKey = s.uuid ? String(s.uuid).toLowerCase() : '';
+        const idKey = s.id ? String(s.id).toLowerCase() : '';
+        const rawDetalles =
+          (Array.isArray(s.detalles) && s.detalles.length > 0 && s.detalles) ||
+          (Array.isArray(s.items) && s.items.length > 0 && s.items) ||
+          (Array.isArray(s.venta_detalles) && s.venta_detalles.length > 0 && s.venta_detalles) ||
+          (Array.isArray(s.productos) && s.productos.length > 0 && s.productos) ||
+          (uuidKey && ventaDetallesMap.get(uuidKey)) ||
+          (idKey && ventaDetallesMap.get(idKey)) ||
+          (uuidKey && localDetallesMap[uuidKey]) ||
+          (idKey && localDetallesMap[idKey]) ||
+          [];
+
+        const detalles = normalizeVentaDetalles(rawDetalles);
+        const totalCantidad =
+          detalles.length > 0
+            ? detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
+            : (Number(s.total_cantidad) || 0);
+        const productosResumen =
+          detalles.length > 0
+            ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
+            : (s.productos_resumen || '');
+
+        return {
+          ...s,
+          detalles,
+          total_cantidad: totalCantidad || s.total_cantidad || 1,
+          productos_resumen: productosResumen,
+        };
+      });
+
+      setSalesList(enrichedSales);
     } catch (err) {
       console.error('Error al cargar ventas:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleViewSale = async (sale) => {
+    setViewingSale(sale);
+    if (Array.isArray(sale.detalles) && sale.detalles.length > 0) {
+      return;
+    }
+
+    const targetId = sale.uuid || sale.id;
+    if (!targetId) return;
+
+    setLoadingSaleDetail(true);
+    try {
+      let fetchedDetalles = [];
+      try {
+        const detailData = await api.ventas.getById(targetId);
+        const raw =
+          (Array.isArray(detailData?.detalles) && detailData.detalles) ||
+          (Array.isArray(detailData?.items) && detailData.items) ||
+          (Array.isArray(detailData?.venta_detalles) && detailData.venta_detalles) ||
+          (Array.isArray(detailData?.productos) && detailData.productos) ||
+          [];
+        fetchedDetalles = normalizeVentaDetalles(raw);
+      } catch (e) {}
+
+      if (fetchedDetalles.length === 0) {
+        try {
+          const syncRes = await api.sync.pull('2000-01-01');
+          const allDet = syncRes?.data?.venta_detalles || [];
+          const uuidKey = sale.uuid ? String(sale.uuid).toLowerCase() : '';
+          const idKey = sale.id ? String(sale.id).toLowerCase() : '';
+          const matched = allDet.filter((d) => {
+            if (Number(d.eliminado ?? d.Eliminado ?? 0) === 1) return false;
+            const keys = [d.venta_uuid, d.venta_id, d.id_venta, d.IDVenta, d.VentaUUID]
+              .filter(Boolean)
+              .map((k) => String(k).toLowerCase());
+            return (uuidKey && keys.includes(uuidKey)) || (idKey && keys.includes(idKey));
+          });
+          fetchedDetalles = normalizeVentaDetalles(matched);
+        } catch (e2) {}
+      }
+
+      if (fetchedDetalles.length > 0) {
+        const totalCantidad = fetchedDetalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+        const productosResumen = fetchedDetalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ');
+        saveLocalVentaDetalles([sale.uuid, sale.id], fetchedDetalles);
+        const enriched = {
+          ...sale,
+          detalles: fetchedDetalles,
+          total_cantidad: totalCantidad,
+          productos_resumen: productosResumen,
+        };
+        setViewingSale((curr) =>
+          curr && (curr.uuid || curr.id) === (sale.uuid || sale.id) ? enriched : curr
+        );
+        setSalesList((prev) =>
+          prev.map((item) => ((item.uuid || item.id) === (sale.uuid || sale.id) ? enriched : item))
+        );
+      }
+    } finally {
+      setLoadingSaleDetail(false);
     }
   };
 
@@ -504,11 +690,15 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         }))
       });
 
-      // Respaldo local de método de pago por ID/UUID para reflejarlo de inmediato en Reportes y Ventas
+      // Respaldo local de método de pago y detalles por ID/UUID para reflejarlo de inmediato en Reportes y Ventas
       saveVentaPaymentMethod(
-        { id: createdSale?.id, uuid: createdSale?.uuid },
+        { id: createdSale?.id || createdSale?.data?.id, uuid: createdSale?.uuid || createdSale?.data?.uuid },
         metodoPagoToSend,
         userKey
+      );
+      saveLocalVentaDetalles(
+        [createdSale?.uuid, createdSale?.id, createdSale?.data?.uuid, createdSale?.data?.id],
+        normalizeVentaDetalles(finalItems)
       );
 
       // 2. Descontar inventario de forma complementaria directa para asegurar el resultado inmediato
@@ -692,7 +882,12 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   const cantTotal = s.total_cantidad || (Array.isArray(s.detalles) && s.detalles.length > 0 ? s.detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 1), 0) : 1);
 
                   return (
-                    <tr key={s.uuid || s.id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={s.uuid || s.id}
+                      onClick={() => handleViewSale(s)}
+                      className="hover:bg-blue-50/40 transition-colors cursor-pointer"
+                      title="Toca para ver el detalle de productos vendidos"
+                    >
                       <td className="py-3.5 px-5 font-mono font-bold text-blue-600 whitespace-nowrap">
                         #{s.id ? String(s.id).padStart(4, '0') : (s.uuid ? s.uuid.substring(0, 8) : 'VENTA')}
                       </td>
@@ -727,7 +922,10 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setViewingSale(s)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleViewSale(s);
+                          }}
                           className="px-2.5 py-1 text-slate-600 hover:text-blue-700 bg-slate-100 hover:bg-blue-50 border border-slate-200 rounded-xl transition-all font-semibold flex items-center gap-1 ml-auto cursor-pointer"
                           title="Ver detalle del ticket de venta"
                         >
@@ -745,98 +943,173 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       </div>
 
       {/* Modal Ver Detalle del Ticket */}
-      {viewingSale && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full relative shadow-2xl text-xs space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/20">
-                  <Receipt className="w-4 h-4" />
+      {viewingSale && (() => {
+        const saleDetalles = Array.isArray(viewingSale.detalles) ? viewingSale.detalles : [];
+        const parsedFallbackItems = saleDetalles.length === 0 ? parseResumenToItems(viewingSale.productos_resumen || viewingSale.concepto) : [];
+        const totalUnidades = saleDetalles.length > 0
+          ? saleDetalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
+          : parsedFallbackItems.reduce((acc, d) => acc + (Number(d.cantidad) || 1), 0);
+        const viewMethodMap = getPaymentMethodMap(userKey);
+        const viewMethod = resolveVentaPaymentMethod(viewingSale, viewMethodMap);
+        const viewMethodMeta = getPaymentMethodMeta(viewMethod);
+        const saleTotalUsd = Number(viewingSale.total ?? viewingSale.Total ?? viewingSale.total_usd ?? 0) || 0;
+        const saleTotalBs = Number(viewingSale.total_bs ?? viewingSale.TotalBs ?? (saleTotalUsd * bcvRate)) || (saleTotalUsd * bcvRate);
+
+        return (
+          <div
+            onClick={() => setViewingSale(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full relative shadow-2xl text-xs space-y-4 max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/20">
+                    <Receipt className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Comprobante de Venta #{viewingSale.id ? String(viewingSale.id).padStart(4, '0') : (viewingSale.uuid ? viewingSale.uuid.substring(0, 8) : '')}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">{viewingSale.fecha || 'Venta Registrada'}</p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900">
-                    Comprobante de Venta #{viewingSale.id ? String(viewingSale.id).padStart(4, '0') : (viewingSale.uuid ? viewingSale.uuid.substring(0, 8) : '')}
-                  </h3>
-                  <p className="text-[11px] text-slate-500">{viewingSale.fecha || 'Venta Registrada'}</p>
+
+                <button
+                  type="button"
+                  onClick={() => setViewingSale(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-slate-500 font-semibold">Cliente:</span>
+                  <span className="font-extrabold text-slate-900 text-right">{viewingSale.cliente || 'Consumidor Final'}</span>
                 </div>
-              </div>
-
-              <button 
-                onClick={() => setViewingSale(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500 font-semibold">Cliente:</span>
-                <span className="font-extrabold text-slate-900">{viewingSale.cliente || 'Consumidor Final'}</span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500 font-semibold">Fecha:</span>
-                <span className="font-mono text-slate-700">{viewingSale.fecha}</span>
-              </div>
-            </div>
-
-            {/* Desglose de Productos Vendidos */}
-            <div className="space-y-2">
-              <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                <Package className="w-3.5 h-3.5 text-blue-600" />
-                <span>Productos en este Ticket:</span>
-              </h4>
-
-              <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 bg-white overflow-hidden">
-                {Array.isArray(viewingSale.detalles) && viewingSale.detalles.length > 0 ? (
-                  viewingSale.detalles.map((d, idx) => (
-                    <div key={d.id || idx} className="p-3 flex items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0 flex-1">
-                        <span className="font-bold text-slate-900 block truncate">{d.producto}</span>
-                        <span className="text-[10px] text-slate-500 font-mono">
-                          {d.cantidad} uds × ${Number(d.precio).toFixed(2)}
-                        </span>
-                      </div>
-                      <span className="font-mono font-extrabold text-slate-900 text-sm">
-                        ${Number(d.total).toFixed(2)}
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  <div className="p-4 text-center text-slate-500">
-                    <p className="font-semibold text-xs">{viewingSale.productos_resumen || 'Venta Mostrador'}</p>
-                    <p className="text-[10px] text-slate-400 mt-0.5">Venta procesada en caja</p>
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-slate-500 font-semibold">Fecha:</span>
+                  <span className="font-mono text-slate-700">{viewingSale.fecha || 'Reciente'}</span>
+                </div>
+                {viewMethod && (
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-500 font-semibold">Método de Pago:</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${viewMethodMeta ? viewMethodMeta.badge : 'bg-slate-100 text-slate-700 border-slate-200'}`}>
+                      {viewMethodMeta ? viewMethodMeta.shortLabel : viewMethod}
+                    </span>
+                  </div>
+                )}
+                {viewingSale.almacen_nombre && (
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-500 font-semibold">Sucursal / Caja:</span>
+                    <span className="font-bold text-slate-700">{viewingSale.almacen_nombre}</span>
+                  </div>
+                )}
+                {(saleDetalles.length > 0 || parsedFallbackItems.length > 0) && (
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-500 font-semibold">Artículos Vendidos:</span>
+                    <span className="font-mono font-bold text-blue-700">
+                      {saleDetalles.length || parsedFallbackItems.length} {(saleDetalles.length || parsedFallbackItems.length) === 1 ? 'producto' : 'productos'}
+                      {totalUnidades > 0 ? ` (${totalUnidades} ${totalUnidades === 1 ? 'ud' : 'uds'})` : ''}
+                    </span>
                   </div>
                 )}
               </div>
-            </div>
 
-            {/* Totales */}
-            <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-1 font-mono">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-emerald-950 font-sans">Total en Dólares (USD):</span>
-                <strong className="text-base text-emerald-950 font-extrabold">
-                  ${Number(viewingSale.total ?? viewingSale.total_usd ?? 0).toFixed(2)}
-                </strong>
-              </div>
-              <div className="flex items-center justify-between text-xs pt-1 border-t border-emerald-200/60">
-                <span className="text-emerald-800 font-semibold font-sans">Total en Bolívares (BCV):</span>
-                <strong className="text-emerald-900 font-bold">
-                  Bs. {Number(viewingSale.total_bs || (Number(viewingSale.total || 0) * bcvRate)).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </strong>
-              </div>
-            </div>
+              {/* Desglose de Productos Vendidos */}
+              <div className="space-y-2">
+                <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Productos Vendidos en este Ticket:</span>
+                </h4>
 
-            <button
-              type="button"
-              onClick={() => setViewingSale(null)}
-              className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold transition-colors cursor-pointer"
-            >
-              Cerrar Comprobante
-            </button>
+                <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 bg-white overflow-hidden">
+                  {loadingSaleDetail ? (
+                    <div className="p-6 text-center flex flex-col items-center justify-center gap-2 text-slate-400">
+                      <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                      <span className="text-[11px]">Cargando productos vendidos...</span>
+                    </div>
+                  ) : saleDetalles.length > 0 ? (
+                    saleDetalles.map((d, idx) => {
+                      const lineTotalUsd = Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio) || 0));
+                      const lineTotalBs = (lineTotalUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                      return (
+                        <div key={d.id || idx} className="p-3 flex items-center justify-between gap-3 text-xs hover:bg-slate-50/70">
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold text-slate-900 block truncate">{d.producto}</span>
+                            <span className="text-[10px] text-slate-500 font-mono">
+                              {d.cantidad} {d.cantidad === 1 ? 'ud' : 'uds'} × ${Number(d.precio || 0).toFixed(2)}
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="font-mono font-extrabold text-slate-900 text-sm block">
+                              ${lineTotalUsd.toFixed(2)}
+                            </span>
+                            <span className="font-mono text-[10px] text-emerald-700 block">
+                              Bs. {lineTotalBs}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : parsedFallbackItems.length > 0 ? (
+                    parsedFallbackItems.map((item) => (
+                      <div key={item.id} className="p-3 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <span className="font-bold text-slate-900 block truncate">{item.producto}</span>
+                          {item.cantidad !== null && (
+                            <span className="text-[10px] text-slate-500 font-mono">
+                              Cantidad: {item.cantidad} {item.cantidad === 1 ? 'ud' : 'uds'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="p-4 text-center text-slate-500 space-y-1">
+                      <Package className="w-5 h-5 text-slate-300 mx-auto" />
+                      <p className="font-semibold text-xs text-slate-700">
+                        {viewingSale.concepto || viewingSale.productos_resumen || 'Sin desglose de productos disponible'}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        No se encontraron líneas de productos asociadas a este ticket.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Totales */}
+              <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-1 font-mono">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-emerald-950 font-sans">Total en Dólares (USD):</span>
+                  <strong className="text-base text-emerald-950 font-extrabold">
+                    ${saleTotalUsd.toFixed(2)}
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-emerald-200/60">
+                  <span className="text-emerald-800 font-semibold font-sans">Total en Bolívares (BCV):</span>
+                  <strong className="text-emerald-900 font-bold">
+                    Bs. {saleTotalBs.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </strong>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setViewingSale(null)}
+                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold transition-colors cursor-pointer"
+              >
+                Cerrar Comprobante
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal Registrar Venta con Select de Productos e Inventario */}
       {showNewSaleModal && (

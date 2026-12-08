@@ -522,7 +522,7 @@ export const api = {
     },
     async getById(uuid) {
       const res = await request(`/ventas/${uuid}`);
-      return res.data;
+      return res?.data || res;
     },
     async create(ventaData) {
       return await request('/ventas', {
@@ -555,6 +555,10 @@ export const api = {
         } catch (e) {}
       }
       return [];
+    },
+    async getById(uuid) {
+      const res = await request(`/compras/${uuid}`);
+      return res?.data || res;
     },
     async create(compraData) {
       const payload = {
