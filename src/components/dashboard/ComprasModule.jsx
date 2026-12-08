@@ -844,7 +844,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
               </div>
 
               {/* Totales */}
-              <div className="p-4 bg-blue-50/80 rounded-2xl border border-blue-200 space-y-1.5 font-mono">
+              <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 space-y-1.5 font-mono">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-slate-900 font-sans">Total Factura (USD):</span>
                   <strong className="text-base text-slate-950 font-extrabold">
