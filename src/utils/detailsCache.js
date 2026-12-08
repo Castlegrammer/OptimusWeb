@@ -205,7 +205,11 @@ export function matchSyncDetallesToRecords(records, syncData, type = 'ventas') {
       if (!matchedByIndex.has(matchedIdx)) matchedByIndex.set(matchedIdx, []);
       matchedByIndex.get(matchedIdx).push(d);
     } else {
-      orphanDetalles.push({ detail: d, pKeys });
+      // Si el detalle ya tiene un UUID real de otra venta (con guiones), NO tratarlo como huérfano ni cruzarlo con otra venta
+      const explicitUuid = String(type === 'compras' ? (d.compra_uuid || d.CompraUUID || '') : (d.venta_uuid || d.VentaUUID || '')).trim();
+      if (!explicitUuid || !explicitUuid.includes('-')) {
+        orphanDetalles.push({ detail: d, pKeys });
+      }
     }
   }
 
@@ -236,8 +240,16 @@ export function matchSyncDetallesToRecords(records, syncData, type = 'ventas') {
       const recMs = parseDateMs(recDate);
       const recDay = recDate.slice(0, 10);
 
-      // 2a. Coincidencia exacta de fecha + segundo
-      let best = groupsArr.find((g) => !g.used && g.sampleDate && recDate && g.sampleDate === recDate);
+      // 2a. Coincidencia exacta de fecha + hora/segundo Y total compatible (nunca cruzar solo por día sin hora)
+      let best = groupsArr.find(
+        (g) =>
+          !g.used &&
+          g.sampleDate &&
+          recDate &&
+          recDate.length >= 16 &&
+          g.sampleDate === recDate &&
+          (recTotal <= 0 || Math.abs(g.sumTotal - recTotal) <= 0.5)
+      );
 
       // 2b. Coincidencia por ventana de ±120s + total similar
       if (!best && recMs > 0 && recTotal > 0) {
