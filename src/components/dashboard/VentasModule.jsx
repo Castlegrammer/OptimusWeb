@@ -37,6 +37,7 @@ import {
 import {
   getAppSettings,
   calculateSaleTaxes,
+  isProductIvaExempt,
   SETTINGS_UPDATED_EVENT,
 } from '../../utils/appSettings';
 import {
@@ -407,6 +408,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     let prodUuid = null;
     let prodId = null;
     let currentStock = null;
+    let exentoIva = false;
 
     if (selectedProductUuid === 'manual') {
       if (!selectedProductCustom.trim()) {
@@ -420,6 +422,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       prodUuid = currentSelectedProd.uuid || null;
       prodId = currentSelectedProd.id || null;
       currentStock = Number(currentSelectedProd.cantidad) || 0;
+      exentoIva = isProductIvaExempt(currentSelectedProd);
     }
 
     // Verificar si ya está en el ticket para sumar cantidad
@@ -432,6 +435,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       const newQty = updated[existingIndex].cantidad + qty;
       updated[existingIndex].cantidad = newQty;
       updated[existingIndex].total = newQty * updated[existingIndex].precio;
+      updated[existingIndex].exento_iva = exentoIva;
       setSaleItems(updated);
     } else {
       const newItem = {
@@ -442,7 +446,8 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         cantidad: qty,
         precio: price,
         total: qty * price,
-        stock_actual: currentStock
+        stock_actual: currentStock,
+        exento_iva: exentoIva
       };
       setSaleItems(prev => [...prev, newItem]);
     }
@@ -559,6 +564,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
           precio: prodPrice,
           total: prodPrice,
           stock_actual: prodStock,
+          exento_iva: isProductIvaExempt(matched),
         },
       ];
     });
@@ -573,24 +579,36 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     );
   };
 
-  // Calcular total de la venta actual
-  const calculateTotal = () => {
-    let sum = saleItems.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
+  // Calcular subtotal total y subtotal exento de IVA de la venta actual
+  const calculateTotals = () => {
+    let sum = 0;
+    let exemptSum = 0;
+    for (const curr of saleItems) {
+      const lineTotal = parseFloat(curr.total) || 0;
+      sum += lineTotal;
+      if (isProductIvaExempt(curr)) exemptSum += lineTotal;
+    }
 
     // Si aún no agregó al ticket pero hay un producto seleccionado con cantidad y precio válidos:
     if (selectedProductUuid && itemPrice && itemQuantity) {
       const pendingQty = parseFloat(itemQuantity) || 0;
       const pendingPrice = parseFloat(itemPrice) || 0;
       if (pendingQty > 0 && pendingPrice >= 0) {
-        sum += (pendingQty * pendingPrice);
+        const pendingTotal = pendingQty * pendingPrice;
+        sum += pendingTotal;
+        if (selectedProductUuid !== 'manual' && isProductIvaExempt(currentSelectedProd)) {
+          exemptSum += pendingTotal;
+        }
       }
     }
-    return sum;
+    return { sum, exemptSum };
   };
 
-  const currentSubtotalUsd = calculateTotal();
+  const { sum: currentSubtotalUsd, exemptSum: currentExemptSubtotalUsd } = calculateTotals();
   const activePaymentForTax = isCreditSale && (parseFloat(initialPaidAmount) || 0) <= 0 ? 'Fiado / Crédito' : paymentMethod;
-  const taxBreakdown = calculateSaleTaxes(currentSubtotalUsd, activePaymentForTax, appSettings);
+  const taxBreakdown = calculateSaleTaxes(currentSubtotalUsd, activePaymentForTax, appSettings, {
+    exemptSubtotal: currentExemptSubtotalUsd,
+  });
   const currentTotalUsd = taxBreakdown.total;
 
   // Guardar la venta en la base de datos MySQL y descontar stock
@@ -611,6 +629,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
           let pName = 'Venta Mostrador';
           let pUuid = null;
           let pId = null;
+          let pExentoIva = false;
 
           if (selectedProductUuid === 'manual') {
             pName = selectedProductCustom.trim() || 'Concepto manual';
@@ -618,6 +637,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
             pName = currentSelectedProd.nombre;
             pUuid = currentSelectedProd.uuid || null;
             pId = currentSelectedProd.id || null;
+            pExentoIva = isProductIvaExempt(currentSelectedProd);
           }
 
           const existingIdx = finalItems.findIndex(
@@ -631,6 +651,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
               ...finalItems[existingIdx],
               cantidad: nextQty,
               total: nextQty * finalItems[existingIdx].precio,
+              exento_iva: pExentoIva,
             };
           } else {
             finalItems.push({
@@ -640,7 +661,8 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
               producto: pName,
               cantidad: qty,
               precio: price,
-              total: qty * price
+              total: qty * price,
+              exento_iva: pExentoIva,
             });
           }
         }
@@ -653,10 +675,16 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       }
 
       const subtotalSale = finalItems.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
+      const exemptSubtotalSale = finalItems.reduce(
+        (acc, curr) => acc + (isProductIvaExempt(curr) ? (parseFloat(curr.total) || 0) : 0),
+        0
+      );
       const preMetodoPago = (isCreditSale && (parseFloat(initialPaidAmount) || 0) <= 0)
         ? 'Fiado / Crédito'
         : paymentMethod;
-      const saleTaxCalc = calculateSaleTaxes(subtotalSale, preMetodoPago, appSettings);
+      const saleTaxCalc = calculateSaleTaxes(subtotalSale, preMetodoPago, appSettings, {
+        exemptSubtotal: exemptSubtotalSale,
+      });
       const totalSale = saleTaxCalc.total;
       const totalBsSale = totalSale * bcvRate;
       const cleanClientName = newClient.trim() || 'Consumidor Final';
@@ -1414,7 +1442,14 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                     {saleItems.map((item) => (
                       <div key={item.id} className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors">
                         <div className="min-w-0 flex-1">
-                          <p className="font-bold text-slate-900 truncate text-xs">{item.producto}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-bold text-slate-900 truncate text-xs">{item.producto}</p>
+                            {isProductIvaExempt(item) && (
+                              <span className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                Exento IVA
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[10px] text-slate-500 font-mono">
                             {item.cantidad} uds × ${Number(item.precio).toFixed(2)}
                           </p>
@@ -1527,15 +1562,23 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
               {/* Banner de Total Calculado */}
               <div className="p-3.5 bg-gradient-to-br from-emerald-50 via-teal-50 to-emerald-50 rounded-2xl border border-emerald-300/80 shadow-2xs space-y-1">
-                {(taxBreakdown.ivaAmount > 0 || taxBreakdown.igtfAmount > 0) && (
+                {(taxBreakdown.ivaAmount > 0 || taxBreakdown.igtfAmount > 0 || taxBreakdown.exemptSubtotal > 0) && (
                   <div className="space-y-1 pb-1.5 mb-1 border-b border-emerald-200/60 text-[11px]">
                     <div className="flex items-center justify-between text-emerald-900">
                       <span>Subtotal:</span>
                       <span className="font-mono font-bold">${taxBreakdown.subtotal.toFixed(2)}</span>
                     </div>
+                    {taxBreakdown.exemptSubtotal > 0 && (
+                      <div className="flex items-center justify-between text-teal-800">
+                        <span>Exento de IVA (0%):</span>
+                        <span className="font-mono font-bold">${taxBreakdown.exemptSubtotal.toFixed(2)}</span>
+                      </div>
+                    )}
                     {taxBreakdown.ivaAmount > 0 && (
                       <div className="flex items-center justify-between text-blue-800">
-                        <span>IVA ({taxBreakdown.ivaRate}%):</span>
+                        <span>
+                          IVA ({taxBreakdown.ivaRate}%{taxBreakdown.exemptSubtotal > 0 ? ` sobre $${taxBreakdown.taxableSubtotal.toFixed(2)}` : ''}):
+                        </span>
                         <span className="font-mono font-bold">+${taxBreakdown.ivaAmount.toFixed(2)}</span>
                       </div>
                     )}

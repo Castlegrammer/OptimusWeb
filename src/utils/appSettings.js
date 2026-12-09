@@ -112,15 +112,26 @@ export function isForeignCurrencyPayment(paymentMethod = '') {
   );
 }
 
+export function isProductIvaExempt(prod) {
+  if (!prod) return false;
+  return prod.exento_iva === true || Number(prod.exento_iva) === 1 || prod.exentoIva === true;
+}
+
 /**
  * Calcula subtotal, IVA, IGTF y total final según la configuración activa del negocio.
- * - IVA se calcula sobre el subtotal.
+ * - IVA se calcula únicamente sobre el subtotal gravado (excluye productos marcados exento_iva).
  * - IGTF se calcula sobre (subtotal + IVA) cuando aplica al método de pago seleccionado.
  */
-export function calculateSaleTaxes(subtotalRaw, paymentMethod = '', settings = DEFAULT_APP_SETTINGS) {
+export function calculateSaleTaxes(subtotalRaw, paymentMethod = '', settings = DEFAULT_APP_SETTINGS, options = {}) {
   const subtotal = Math.max(0, Number(subtotalRaw) || 0);
+  const exemptSubtotal = Math.min(subtotal, Math.max(0, Number(options?.exemptSubtotal) || 0));
+  const taxableSubtotal =
+    options?.taxableSubtotal !== undefined
+      ? Math.min(subtotal, Math.max(0, Number(options.taxableSubtotal) || 0))
+      : Number(Math.max(0, subtotal - exemptSubtotal).toFixed(2));
+
   const ivaRate = settings?.ivaEnabled ? normalizeRate(settings.ivaRate, 0) : 0;
-  const ivaAmount = Number(((subtotal * ivaRate) / 100).toFixed(2));
+  const ivaAmount = Number(((taxableSubtotal * ivaRate) / 100).toFixed(2));
 
   const baseConIva = subtotal + ivaAmount;
   const igtfApplies =
@@ -135,6 +146,8 @@ export function calculateSaleTaxes(subtotalRaw, paymentMethod = '', settings = D
 
   return {
     subtotal,
+    taxableSubtotal,
+    exemptSubtotal,
     ivaRate,
     ivaAmount,
     igtfRate,

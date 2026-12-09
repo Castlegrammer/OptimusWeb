@@ -248,7 +248,7 @@ export default function CategoriasModule() {
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-200/40 flex items-center justify-between text-[11px] font-semibold text-slate-400">
-                  <span>Familia activa</span>
+                  <span>Categoría activa</span>
                   <div className="flex items-center gap-1.5">
                     <button
                       onClick={() => handleStartEdit(cat)}

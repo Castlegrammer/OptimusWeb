@@ -35,6 +35,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
   const [newCost, setNewCost] = useState('');
   const [newPrice, setNewPrice] = useState('');
   const [newStock, setNewStock] = useState('');
+  const [newExentoIva, setNewExentoIva] = useState(false);
 
   // Form states (Editar Producto)
   const [editName, setEditName] = useState('');
@@ -44,6 +45,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
   const [editCost, setEditCost] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [editStock, setEditStock] = useState('');
+  const [editExentoIva, setEditExentoIva] = useState(false);
 
   // Cargar productos de la base de datos MySQL (vía API REST)
   const fetchProducts = async () => {
@@ -149,7 +151,8 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         costo: parseFloat(newCost) || 0,
         precio: parseFloat(newPrice) || 0,
         cantidad: parseFloat(newStock) || 0,
-        unidad: 'Unidad'
+        unidad: 'Unidad',
+        exento_iva: newExentoIva ? 1 : 0
       };
 
       const createdRes = await api.productos.create(createPayload);
@@ -173,6 +176,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       setNewCost('');
       setNewPrice('');
       setNewStock('');
+      setNewExentoIva(false);
       showNotification(`Producto "${prodName}" registrado y QR generado.`);
       setQrModalState({ product: savedProduct, isNew: true });
       window.dispatchEvent(new Event('optimus:inventory_updated'));
@@ -201,6 +205,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
     setEditCost(String(item.costo || ''));
     setEditPrice(String(item.precio || ''));
     setEditStock(String(item.cantidad || ''));
+    setEditExentoIva(Boolean(item.exento_iva === true || Number(item.exento_iva) === 1));
     setModalError('');
   };
 
@@ -233,7 +238,8 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         costo: parseFloat(editCost) || 0,
         precio: parseFloat(editPrice) || 0,
         cantidad: parseFloat(editStock) || 0,
-        unidad: 'Unidad'
+        unidad: 'Unidad',
+        exento_iva: editExentoIva ? 1 : 0
       };
 
       await api.productos.update(targetUuid, updatePayload);
@@ -409,7 +415,14 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   return (
                     <tr key={itemUuid} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3.5 px-5">
-                        <span className="font-bold text-slate-900 block">{item.nombre}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-900">{item.nombre}</span>
+                          {(item.exento_iva === true || Number(item.exento_iva) === 1) && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Exento IVA
+                            </span>
+                          )}
+                        </div>
                         {item.descripcion && (
                           <span className="text-[10px] text-slate-400 font-mono block">
                             {item.descripcion}
@@ -648,6 +661,21 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 </div>
               </div>
 
+              <label className="flex items-start gap-2.5 p-3 rounded-2xl border border-slate-200 bg-slate-50/80 hover:bg-emerald-50/40 hover:border-emerald-200 transition-colors cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={newExentoIva}
+                  onChange={(e) => setNewExentoIva(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                />
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-800 block">Exento de IVA (0%)</span>
+                  <span className="text-[10px] text-slate-500 block leading-snug">
+                    No se sumará IVA a este producto al venderlo (el IGTF aplica normal).
+                  </span>
+                </div>
+              </label>
+
               <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -843,6 +871,21 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   />
                 </div>
               </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-2xl border border-slate-200 bg-slate-50/80 hover:bg-emerald-50/40 hover:border-emerald-200 transition-colors cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={editExentoIva}
+                  onChange={(e) => setEditExentoIva(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                />
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-800 block">Exento de IVA (0%)</span>
+                  <span className="text-[10px] text-slate-500 block leading-snug">
+                    No se sumará IVA a este producto al venderlo (el IGTF aplica normal).
+                  </span>
+                </div>
+              </label>
 
               <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100">
                 <button
