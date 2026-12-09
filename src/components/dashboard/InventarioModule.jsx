@@ -156,6 +156,14 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       // Agrupar ajustes internos de ingreso por compra para usarlos como respaldo de detalles de compras
       // y evitar duplicarlos como "AJUSTE (+)" separados en el Kardex
       const purchaseAjustesByKey = new Map();
+      const compraCountByDayProv = new Map();
+      for (const c of purchases) {
+        if (!c || isProductCreationCompra(c)) continue;
+        const provK = String(c.proveedor || c.Proveedor || 'Proveedor General').trim().toLowerCase();
+        const dayK = String(c.fecha || c.created_at || '').trim().slice(0, 10);
+        const k = `${dayK}|${provK}`;
+        compraCountByDayProv.set(k, (compraCountByDayProv.get(k) || 0) + 1);
+      }
       for (const aj of ajustes) {
         if (!aj) continue;
         const m = String(aj.motivo || '').trim().match(PURCHASE_INGRESO_REGEX);
@@ -174,6 +182,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
             cantidad: qty,
             precio: unitCost,
             total: Math.abs(Number(aj.impacto_costo_usd) || (qty * unitCost)),
+            _used: false,
           });
         }
       }
@@ -288,16 +297,36 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           const ajFallbackKey = `${String(fechaCompra).trim().slice(0, 10)}|${provNombre.trim().toLowerCase()}`;
           const ajItems = purchaseAjustesByKey.get(ajFallbackKey);
           if (Array.isArray(ajItems) && ajItems.length > 0) {
-            detalles = normalizeDetalles(ajItems);
+            const unusedAj = ajItems.filter((it) => !it._used);
+            const sameDayProvCount = compraCountByDayProv.get(ajFallbackKey) || 1;
+            if (unusedAj.length > 0) {
+              if (sameDayProvCount === 1) {
+                unusedAj.forEach((it) => { it._used = true; });
+                detalles = normalizeDetalles(unusedAj);
+              } else if (totalUsd > 0) {
+                const exactSingle = unusedAj.find((it) => Math.abs((Number(it.total) || 0) - totalUsd) <= 0.15);
+                if (exactSingle) {
+                  exactSingle._used = true;
+                  detalles = normalizeDetalles([exactSingle]);
+                } else {
+                  const sumUnused = unusedAj.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+                  if (Math.abs(sumUnused - totalUsd) <= 0.25) {
+                    unusedAj.forEach((it) => { it._used = true; });
+                    detalles = normalizeDetalles(unusedAj);
+                  }
+                }
+              }
+            }
           }
         }
 
-        const totalUnidades = detalles.length > 0
+        const rawTotalUnidades = detalles.length > 0
           ? detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
-          : (Number(c.total_cantidad) || 0);
+          : (Number(c.total_cantidad ?? c.cantidad ?? 0) || 0);
+        const totalUnidades = Number(rawTotalUnidades.toFixed(2));
         const productosResumen = detalles.length > 0
           ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ')
-          : (c.productos_resumen || 'Reposición / Factura de compra');
+          : (c.productos_resumen || c.concepto || 'Reposición / Factura de compra');
 
         const compraFpKey = buildRecordFingerprint('compras', {
           tercero: provNombre,
@@ -484,10 +513,14 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       movements.sort((a, b) => b.timestamp - a.timestamp);
       setKardexMovements(movements);
 
-      // Enriquecer en segundo plano los movimientos recientes sin desglose (ventas en caja / compras)
-      const pendingDetails = movements
-        .filter((m) => m.needsDetailFetch && (m.categoria === 'ventas' || m.categoria === 'compras'))
+      // Enriquecer en segundo plano los movimientos recientes sin desglose (ventas en caja y compras por separado)
+      const pendingVentas = movements
+        .filter((m) => m.needsDetailFetch && m.categoria === 'ventas')
         .slice(0, 15);
+      const pendingCompras = movements
+        .filter((m) => m.needsDetailFetch && m.categoria === 'compras')
+        .slice(0, 15);
+      const pendingDetails = [...pendingCompras, ...pendingVentas];
       if (pendingDetails.length > 0) {
         Promise.allSettled(
           pendingDetails.map(async (m) => {
@@ -536,7 +569,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               prev.map((m) => {
                 const det = updates.get(m.id);
                 if (!det) return m;
-                const totalUnidades = det.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
+                const totalUnidades = Number(
+                  det.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0).toFixed(2)
+                );
                 return {
                   ...m,
                   detalles: det,

@@ -630,6 +630,7 @@ export const api = {
               inicial: Number(c.inicial ?? c.Inicial ?? c.total ?? 0),
               almacen_uuid: c.almacen_uuid || null,
               almacen_nombre: c.almacen_nombre || '',
+              concepto: c.concepto || '',
             }));
           }
         } catch (e) {}
@@ -746,10 +747,12 @@ export const api = {
               const compraDetallesPayload = missingItems.map((d, idx) => ({
                 uuid: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `cdet-${Date.now()}-${idx}`,
                 compra_uuid: cUuid,
+                compra_id: cId || null,
                 producto_uuid: d.producto_uuid || null,
                 producto: d.producto || 'Producto',
                 cantidad: Number(d.cantidad) || 1,
                 precio: Number(d.precio) || 0,
+                costo: Number(d.precio) || 0,
                 total: Number(d.total) || ((Number(d.cantidad) || 1) * (Number(d.precio) || 0)),
                 fecha: payload.fecha,
                 eliminado: 0,
