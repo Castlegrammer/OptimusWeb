@@ -964,7 +964,7 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
 
                       <div className="mt-4 grid grid-cols-3 gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-100">
                         <div>
-                          <div className="text-[10px] text-slate-400 font-bold uppercase">SKUs</div>
+                          <div className="text-[10px] text-slate-400 font-bold uppercase">Productos</div>
                           <div className="text-sm font-mono font-extrabold text-slate-900">{stat.skus}</div>
                         </div>
                         <div>
@@ -1274,7 +1274,7 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                           </td>
                           <td className="py-3.5 px-4">
                             <span className="font-bold text-slate-800 block">
-                              {tr.total_unidades} uds ({(tr.items || []).length} SKUs)
+                              {tr.total_unidades} uds ({(tr.items || []).length} productos)
                             </span>
                             <span className="text-[10px] text-slate-500 block truncate max-w-xs">
                               {resumen}

@@ -126,11 +126,11 @@ export default function DashboardLayout({
 
   const moduleTitles = {
     inicio: 'Panel General & KPIs',
-    ventas: 'Ventas & Facturación (POS)',
+    ventas: 'Ventas & Facturación',
     compras: 'Compras de Mercancía',
     gastos: 'Gastos Operativos & Recurrentes',
     productos: 'Catálogo de Productos',
-    categorias: 'Familias & Categorías',
+    categorias: 'Categorías',
     inventario: 'Control de Inventario & Stock',
     almacenes: 'Almacenes, Locales & Traslados',
     configuracion: 'Configuración (Tema e Impuestos)',

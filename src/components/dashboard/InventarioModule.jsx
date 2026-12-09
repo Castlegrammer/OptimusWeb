@@ -874,7 +874,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
           }`}
         >
           <FileText className="w-4 h-4" />
-          <span>Kardex de Movimientos (Ventas e Ingresos)</span>
+          <span>Kárdex</span>
           <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-800 font-extrabold font-mono">
             En vivo
           </span>

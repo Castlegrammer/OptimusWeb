@@ -794,7 +794,7 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white/95 backdrop-blur-xs p-5 sm:p-6 rounded-3xl border border-slate-200/80 shadow-xs">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-base font-extrabold text-slate-900">Ventas & Facturación (Caja POS)</h2>
+            <h2 className="text-base font-extrabold text-slate-900">Ventas & Facturación</h2>
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -803,18 +803,6 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         </div>
 
         <div className="flex items-center gap-2.5">
-          {onOpenCalculator && (
-            <button
-              type="button"
-              onClick={onOpenCalculator}
-              className="px-3.5 py-2.5 bg-gradient-to-r from-emerald-50 to-teal-50 hover:from-emerald-100 hover:to-teal-100 text-emerald-950 border border-emerald-300/80 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer"
-              title="Calcular vuelto a diferentes tasas"
-            >
-              <Calculator className="w-4 h-4 text-emerald-700" />
-              <span>Calculadora de Vuelto</span>
-            </button>
-          )}
-
           <button
             onClick={() => {
               fetchSales();

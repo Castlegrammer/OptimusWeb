@@ -186,11 +186,11 @@ export default function CategoriasModule() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white/95 backdrop-blur-xs p-5 sm:p-6 rounded-3xl border border-slate-200/80 shadow-xs">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-base font-extrabold text-slate-900">Familias & Categorías</h2>
+            <h2 className="text-base font-extrabold text-slate-900">Categorías</h2>
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Organiza tus productos por grupos y familias
+            Organiza tus productos por categorías
           </p>
         </div>
 

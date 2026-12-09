@@ -25,13 +25,13 @@ export default function Sidebar({
 }) {
   const allModules = [
     { id: 'inicio', name: 'Dashboard / KPIs', icon: LayoutDashboard },
-    { id: 'ventas', name: 'Ventas & Caja', icon: ShoppingCart, badge: 'POS' },
+    { id: 'ventas', name: 'Ventas & Caja', icon: ShoppingCart },
     { id: 'clientes', name: 'Clientes', icon: Users, badge: 'Fiado', badgeColor: 'bg-amber-100 text-amber-900' },
     { id: 'productos', name: 'Productos', icon: Package },
     { id: 'inventario', name: 'Inventario', icon: Boxes, badgeAlert: true },
     { id: 'almacenes', name: 'Almacenes', icon: Warehouse, badge: 'Traslados', badgeColor: 'bg-indigo-100 text-indigo-800' },
     { id: 'compras', name: 'Compras Mercancía', icon: ShoppingBag },
-    { id: 'gastos', name: 'Gastos Operativos', icon: Wallet, badge: 'Admin', badgeColor: 'bg-rose-100 text-rose-800' },
+    { id: 'gastos', name: 'Gastos Operativos', icon: Wallet },
     { id: 'categorias', name: 'Categorías', icon: FolderTree },
     { id: 'reportes', name: 'Reportes & Cierre', icon: BarChart3 },
     { id: 'proveedores', name: 'Proveedores', icon: Truck },
