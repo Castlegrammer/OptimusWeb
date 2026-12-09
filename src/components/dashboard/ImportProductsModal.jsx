@@ -322,6 +322,7 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
                 ? row.cantidad
                 : Number(row.existingMatch.cantidad) || 0,
               unidad: row.unidad || row.existingMatch.unidad || 'Unidad',
+              ...(row.exentoIvaProvided ? { exento_iva: row.exento_iva ? 1 : 0 } : {}),
             };
             await api.productos.update(targetUuid, updatePayload);
             summary.updated += 1;
@@ -338,6 +339,7 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
               precio: row.precio,
               cantidad: row.cantidad,
               unidad: row.unidad || 'Unidad',
+              exento_iva: row.exento_iva ? 1 : 0,
             };
             await api.productos.create(createPayload);
             summary.created += 1;
@@ -682,11 +684,18 @@ export default function ImportProductsModal({ isOpen, onClose, onImported }) {
                         <tr key={row.rowNumber} className="hover:bg-slate-50/70">
                           <td className="py-2 px-3 font-mono text-slate-400">#{row.rowNumber}</td>
                           <td className="py-2 px-3">
-                            <span className="font-bold text-slate-900 block">
-                              {row.nombre || <span className="text-rose-500 italic">Sin nombre</span>}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900">
+                                {row.nombre || <span className="text-rose-500 italic">Sin nombre</span>}
+                              </span>
+                              {row.exento_iva && (
+                                <span className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  Exento IVA
+                                </span>
+                              )}
+                            </div>
                             {row.sku && (
-                              <span className="text-[10px] font-mono text-slate-400">
+                              <span className="text-[10px] font-mono text-slate-400 block">
                                 SKU: {row.sku}
                               </span>
                             )}

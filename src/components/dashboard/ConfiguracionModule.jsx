@@ -285,7 +285,7 @@ export default function ConfiguracionModule({ bcvRate = 884.75 }) {
               <span>Impuestos Fiscales (IVA e IGTF)</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Define los porcentajes que se calcularán automáticamente en el módulo de Ventas & Caja (POS).
+              Define los porcentajes que se calcularán automáticamente en el módulo de Ventas & Caja.
             </p>
           </div>
 
@@ -443,7 +443,7 @@ export default function ConfiguracionModule({ bcvRate = 884.75 }) {
               </div>
               <div>
                 <h4 className="text-xs font-extrabold text-slate-900">Simulador en Vivo</h4>
-                <p className="text-[10px] text-slate-500">Vista previa de cálculo en POS</p>
+                <p className="text-[10px] text-slate-500">Vista previa de cálculo en Ventas</p>
               </div>
             </div>
 

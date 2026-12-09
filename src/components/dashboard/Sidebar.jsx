@@ -147,7 +147,7 @@ export default function Sidebar({
 
           <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-center">
             <span className="text-[10px] font-semibold text-slate-400">
-              Optimus360 POS • v2.0
+              Optimus360 • v2.0
             </span>
           </div>
         </div>

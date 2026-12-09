@@ -709,6 +709,11 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
         total_usd: totalSale,
         total_bs: totalBsSale,
         tasa_bcv: bcvRate,
+        subtotal: saleTaxCalc.subtotal,
+        iva_monto: saleTaxCalc.ivaAmount,
+        igtf_monto: saleTaxCalc.igtfAmount,
+        iva_pct: saleTaxCalc.ivaRate,
+        igtf_pct: saleTaxCalc.igtfRate,
         inicial: inicialToSend,
         metodo_pago: metodoPagoToSend,
         almacen_uuid: selectedWarehouseUuid || null,
@@ -1126,6 +1131,32 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
 
               {/* Totales */}
               <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-1 font-mono">
+                {((Number(viewingSale.iva_monto) || 0) > 0 || (Number(viewingSale.igtf_monto) || 0) > 0) && (
+                  <div className="space-y-1 pb-2 mb-1.5 border-b border-emerald-200/70 text-[11px]">
+                    {viewingSale.subtotal !== null && viewingSale.subtotal !== undefined && (
+                      <div className="flex items-center justify-between text-emerald-900">
+                        <span className="font-sans font-semibold">Subtotal:</span>
+                        <span className="font-bold">${Number(viewingSale.subtotal).toFixed(2)}</span>
+                      </div>
+                    )}
+                    {(Number(viewingSale.iva_monto) || 0) > 0 && (
+                      <div className="flex items-center justify-between text-blue-800">
+                        <span className="font-sans font-semibold">
+                          IVA{viewingSale.iva_pct ? ` (${Number(viewingSale.iva_pct)}%)` : ''}:
+                        </span>
+                        <span className="font-bold">+${Number(viewingSale.iva_monto).toFixed(2)}</span>
+                      </div>
+                    )}
+                    {(Number(viewingSale.igtf_monto) || 0) > 0 && (
+                      <div className="flex items-center justify-between text-amber-800">
+                        <span className="font-sans font-semibold">
+                          IGTF{viewingSale.igtf_pct ? ` (${Number(viewingSale.igtf_pct)}%)` : ''}:
+                        </span>
+                        <span className="font-bold">+${Number(viewingSale.igtf_monto).toFixed(2)}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-emerald-950 font-sans">Total en Dólares (USD):</span>
                   <strong className="text-base text-emerald-950 font-extrabold">

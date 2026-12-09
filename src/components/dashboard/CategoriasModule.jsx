@@ -243,7 +243,7 @@ export default function CategoriasModule() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 line-clamp-2">
-                    Familia de artículos de catálogo
+                    Categoría de productos
                   </p>
                 </div>
 

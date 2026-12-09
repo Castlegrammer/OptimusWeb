@@ -9,6 +9,7 @@ export const IMPORT_FIELDS = [
   { key: 'precio', label: 'PVP Venta ($)', required: false },
   { key: 'cantidad', label: 'Stock Inicial', required: false },
   { key: 'unidad', label: 'Unidad', required: false },
+  { key: 'exento_iva', label: 'Exento de IVA', required: false },
 ];
 
 const HEADER_ALIASES = {
@@ -96,6 +97,17 @@ const HEADER_ALIASES = {
     'unidades',
   ],
   unidad: ['unidad', 'unidad medida', 'unidad de medida', 'und', 'medida', 'unit', 'uom'],
+  exento_iva: [
+    'exento iva',
+    'exento de iva',
+    'exento',
+    'sin iva',
+    'iva exento',
+    'no iva',
+    'iva 0',
+    'tax exempt',
+    'exempt',
+  ],
 };
 
 export function normalizeText(value) {
@@ -294,6 +306,13 @@ export function evaluateImportRows({
     const proveedor = getCell('proveedor');
     const sku = getCell('sku');
     const unidad = getCell('unidad') || 'Unidad';
+    const rawExento = getRawCell('exento_iva');
+    const exentoStr = normalizeText(rawExento);
+    const exentoIvaProvided = rawExento !== undefined && rawExento !== null && String(rawExento).trim() !== '';
+    const exentoIva =
+      rawExento === true ||
+      rawExento === 1 ||
+      ['si', 's', '1', 'true', 'x', 'exento', 'yes', 'y'].includes(exentoStr);
 
     const costoParsed = parseFlexibleNumber(getRawCell('costo'));
     const precioParsed = parseFlexibleNumber(getRawCell('precio'));
@@ -351,6 +370,8 @@ export function evaluateImportRows({
       cantidad: Number(cantidadParsed.value),
       cantidadProvided: cantidadParsed.provided,
       unidad,
+      exento_iva: exentoIva,
+      exentoIvaProvided,
       errors,
       status,
       existingMatch,
@@ -373,12 +394,13 @@ const TEMPLATE_HEADERS = [
   'PVP_USD',
   'Stock',
   'Unidad',
+  'Exento_IVA',
 ];
 
 const TEMPLATE_SAMPLE_ROWS = [
-  ['Harina de Maíz Blanco 1kg', 'Abarrotes', 'Alimentos Polar', '759100100101', 0.95, 1.35, 24, 'Unidad'],
-  ['Aceite Vegetal 1L', 'Abarrotes', 'Distribuidora Santa Elena C.A.', '759100200202', 2.4, 3.2, 12, 'Unidad'],
-  ['Refresco Cola 1.5L', 'Bebidas', 'Pepsi-Cola Venezuela', '', 1.1, 1.65, 18, 'Unidad'],
+  ['Harina de Maíz Blanco 1kg', 'Abarrotes', 'Alimentos Polar', '759100100101', 0.95, 1.35, 24, 'Unidad', 'SI'],
+  ['Aceite Vegetal 1L', 'Abarrotes', 'Distribuidora Santa Elena C.A.', '759100200202', 2.4, 3.2, 12, 'Unidad', 'NO'],
+  ['Refresco Cola 1.5L', 'Bebidas', 'Pepsi-Cola Venezuela', '', 1.1, 1.65, 18, 'Unidad', 'NO'],
 ];
 
 export async function downloadExcelTemplate() {
@@ -395,6 +417,7 @@ export async function downloadExcelTemplate() {
     { wch: 12 },
     { wch: 10 },
     { wch: 12 },
+    { wch: 12 },
   ];
   XLSX.utils.book_append_sheet(wb, dataSheet, 'Productos');
 
@@ -408,6 +431,7 @@ export async function downloadExcelTemplate() {
     ['PVP_USD', 'No', 'Precio de venta al público en USD (por defecto 0)'],
     ['Stock', 'No', 'Existencias iniciales en inventario (por defecto 0)'],
     ['Unidad', 'No', 'Unidad de medida (ej. Unidad, Kg, Caja). Por defecto Unidad'],
+    ['Exento_IVA', 'No', 'Escribe SI o 1 si el producto está exento de IVA (0%). Por defecto NO'],
   ];
   const infoSheet = XLSX.utils.aoa_to_sheet(instructionsRows);
   infoSheet['!cols'] = [{ wch: 16 }, { wch: 14 }, { wch: 62 }];
