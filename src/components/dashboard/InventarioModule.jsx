@@ -1286,8 +1286,8 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                   <thead className="bg-slate-50 border-b border-slate-200/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
                     <tr>
                       <th className="py-3.5 px-4">Fecha / Ticket</th>
-                      <th className="py-3.5 px-4">Producto / Detalle</th>
                       <th className="py-3.5 px-3">Cliente / Proveedor</th>
+                      <th className="py-3.5 px-4">Producto / Detalle</th>
                       <th className="py-3.5 px-3">Operación</th>
                       <th className="py-3.5 px-4 text-center">Entrada</th>
                       <th className="py-3.5 px-4 text-center">Salida</th>
@@ -1324,6 +1324,14 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                             </span>
                           </td>
 
+                          {/* Tercero */}
+                          <td className="py-3.5 px-3 whitespace-nowrap">
+                            <span className="font-bold text-slate-900 block max-w-[160px] truncate" title={m.tercero}>
+                              {m.tercero}
+                            </span>
+                            <span className="text-[10px] text-slate-400">{m.rolTercero}</span>
+                          </td>
+
                           {/* Producto individual */}
                           <td className="py-3.5 px-4 min-w-[220px] max-w-[320px]">
                             <div className="space-y-0.5">
@@ -1347,14 +1355,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                                 {m.subtipo}
                               </span>
                             </div>
-                          </td>
-
-                          {/* Tercero */}
-                          <td className="py-3.5 px-3 whitespace-nowrap">
-                            <span className="font-bold text-slate-900 block max-w-[160px] truncate" title={m.tercero}>
-                              {m.tercero}
-                            </span>
-                            <span className="text-[10px] text-slate-400">{m.rolTercero}</span>
                           </td>
 
                           {/* Tipo de Operación */}
@@ -1469,7 +1469,37 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
               </button>
             </div>
 
-            {/* Desglose de Productos (primero Productos, luego Cliente/Proveedor) */}
+            {/* Info Tercero y Stock */}
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-semibold">{selectedMovement.rolTercero}:</span>
+                <span className="font-extrabold text-slate-900">{selectedMovement.tercero}</span>
+              </div>
+              {selectedMovement.almacenNombre && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-semibold">Almacén Destino:</span>
+                  <span className="font-bold text-blue-700">{selectedMovement.almacenNombre}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-semibold">Cantidad:</span>
+                {selectedMovement.afectaStock ? (
+                  <span className={`font-mono font-extrabold ${
+                    selectedMovement.stockDelta < 0 ? 'text-amber-800' : 'text-emerald-700'
+                  }`}>
+                    {selectedMovement.stockDelta < 0
+                      ? `${selectedMovement.stockDelta} unidades (Salida)`
+                      : selectedMovement.stockDelta > 0
+                        ? `+${selectedMovement.stockDelta} unidades (Entrada)`
+                        : (selectedMovement.categoria === 'ventas' ? 'Salida de mercancía' : 'Entrada de mercancía')}
+                  </span>
+                ) : (
+                  <span className="font-bold text-slate-600">Movimiento interno (No altera stock global)</span>
+                )}
+              </div>
+            </div>
+
+            {/* Desglose de Productos (para Ventas y Compras) */}
             {selectedMovement.afectaStock && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -1521,36 +1551,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 </div>
               </div>
             )}
-
-            {/* Info Tercero y Stock */}
-            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-semibold">{selectedMovement.rolTercero}:</span>
-                <span className="font-extrabold text-slate-900">{selectedMovement.tercero}</span>
-              </div>
-              {selectedMovement.almacenNombre && (
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500 font-semibold">Almacén Destino:</span>
-                  <span className="font-bold text-blue-700">{selectedMovement.almacenNombre}</span>
-                </div>
-              )}
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-semibold">Cantidad:</span>
-                {selectedMovement.afectaStock ? (
-                  <span className={`font-mono font-extrabold ${
-                    selectedMovement.stockDelta < 0 ? 'text-amber-800' : 'text-emerald-700'
-                  }`}>
-                    {selectedMovement.stockDelta < 0
-                      ? `${selectedMovement.stockDelta} unidades (Salida)`
-                      : selectedMovement.stockDelta > 0
-                        ? `+${selectedMovement.stockDelta} unidades (Entrada)`
-                        : (selectedMovement.categoria === 'ventas' ? 'Salida de mercancía' : 'Entrada de mercancía')}
-                  </span>
-                ) : (
-                  <span className="font-bold text-slate-600">Movimiento interno (No altera stock global)</span>
-                )}
-              </div>
-            </div>
 
             {/* Resumen Financiero */}
             <div className="p-3.5 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 to-white space-y-2">
