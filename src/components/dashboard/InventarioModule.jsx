@@ -1289,16 +1289,17 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                       <th className="py-3.5 px-3">Operación</th>
                       <th className="py-3.5 px-4">Producto / Detalle</th>
                       <th className="py-3.5 px-3">Cliente / Proveedor</th>
-                      <th className="py-3.5 px-3">Cantidad</th>
-                      <th className="py-3.5 px-4 text-right">Monto ($)</th>
-                      <th className="py-3.5 px-4 text-right">Equiv. BCV</th>
+                      <th className="py-3.5 px-4 text-center">Entrada</th>
+                      <th className="py-3.5 px-4 text-center">Salida</th>
                       <th className="py-3.5 px-3 text-right">Ver</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredKardex.map((m) => {
-                      const isIngreso = m.categoria === 'ventas';
-                      const displayUsd = m.isMultiItem ? m.lineTotalUsd : (m.categoria === 'ventas' || m.categoria === 'compras' ? (m.lineTotalUsd > 0 ? m.lineTotalUsd : m.montoFacturaUsd) : m.lineTotalUsd);
+                      const isEntrada = m.categoria === 'compras' || (m.categoria === 'ajustes' && m.stockDelta > 0);
+                      const isSalida = m.categoria === 'ventas' || (m.categoria === 'ajustes' && m.stockDelta < 0);
+                      const entradaQty = isEntrada ? Math.abs(m.stockDelta || m.cantidad || 0) : 0;
+                      const salidaQty = isSalida ? Math.abs(m.stockDelta || m.cantidad || 0) : 0;
 
                       const renderOpIcon = () => {
                         if (m.categoria === 'traslados') return <ArrowLeftRight className="w-3.5 h-3.5" />;
@@ -1332,14 +1333,14 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                           </td>
 
                           {/* Producto individual */}
-                          <td className="py-3.5 px-4 min-w-[220px] max-w-[300px]">
+                          <td className="py-3.5 px-4 min-w-[220px] max-w-[320px]">
                             <div className="space-y-0.5">
                               <div className="flex items-center gap-1.5 text-xs">
                                 {m.cantidad > 0 && (
                                   <span className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-extrabold shrink-0 ${
-                                    m.categoria === 'ventas'
+                                    isSalida
                                       ? 'bg-amber-100 text-amber-900'
-                                      : m.categoria === 'compras'
+                                      : isEntrada
                                         ? 'bg-emerald-100 text-emerald-900'
                                         : 'bg-indigo-100 text-indigo-900'
                                   }`}>
@@ -1350,87 +1351,40 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                                   {m.productoNombre}
                                 </span>
                               </div>
-                              {!m.fromResumen && m.precioUnitario > 0 ? (
-                                <span className="text-[10px] font-mono text-slate-400 block">
-                                  ${m.precioUnitario.toFixed(2)} c/u
-                                </span>
-                              ) : (
-                                <span className="text-[10px] text-slate-400 block truncate">
-                                  {m.subtipo}
-                                </span>
-                              )}
+                              <span className="text-[10px] text-slate-400 block truncate">
+                                {m.subtipo}
+                              </span>
                             </div>
                           </td>
 
                           {/* Tercero */}
                           <td className="py-3.5 px-3 whitespace-nowrap">
-                            <span className="font-bold text-slate-900 block max-w-[150px] truncate" title={m.tercero}>
+                            <span className="font-bold text-slate-900 block max-w-[160px] truncate" title={m.tercero}>
                               {m.tercero}
                             </span>
                             <span className="text-[10px] text-slate-400">{m.rolTercero}</span>
                           </td>
 
-                          {/* Impacto en Stock */}
-                          <td className="py-3.5 px-3 whitespace-nowrap">
-                            {m.afectaStock ? (
-                              m.stockDelta < 0 ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono font-extrabold bg-amber-50 text-amber-900 border border-amber-200">
-                                  {m.stockDelta} uds
-                                </span>
-                              ) : m.stockDelta > 0 ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                  +{m.stockDelta} uds
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                                  {m.categoria === 'ventas' ? 'Salida stock' : 'Entrada stock'}
-                                </span>
-                              )
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80">
-                                {m.totalUnidades > 0 ? `${m.totalUnidades} uds (Interno)` : 'Traslado interno'}
+                          {/* Cantidad de Entrada */}
+                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                            {isEntrada ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                {entradaQty > 0 ? `+${entradaQty} uds` : 'Entrada'}
                               </span>
-                            )}
-                          </td>
-
-                          {/* Monto por producto ($) */}
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                            {displayUsd > 0 ? (
-                              <div className="flex flex-col items-end">
-                                <span className={`font-mono font-extrabold text-sm ${
-                                  isIngreso
-                                    ? 'text-emerald-700'
-                                    : m.categoria === 'compras'
-                                      ? 'text-rose-700'
-                                      : 'text-slate-600'
-                                }`}>
-                                  {m.categoria === 'ventas' ? '+' : m.categoria === 'compras' ? '-' : ''}${displayUsd.toFixed(2)}
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  {m.isFiado
-                                    ? 'Fiado'
-                                    : m.categoria === 'ventas'
-                                      ? 'Contado'
-                                      : m.categoria === 'compras'
-                                        ? 'Compra'
-                                        : 'Valor ref.'}
-                                </span>
-                              </div>
                             ) : (
-                              <div className="flex flex-col items-end">
-                                <span className="font-mono font-bold text-xs text-slate-400">—</span>
-                                <span className="text-[10px] text-slate-400">
-                                  {m.isMultiItem ? `Fact. $${m.montoFacturaUsd.toFixed(2)}` : 'Sin monto'}
-                                </span>
-                              </div>
+                              <span className="text-slate-300 font-mono text-xs">—</span>
                             )}
                           </td>
 
-                          {/* Equivalente BCV */}
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-700 whitespace-nowrap">
-                            {displayUsd > 0
-                              ? `Bs. ${(displayUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                              : '—'}
+                          {/* Cantidad de Salida */}
+                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                            {isSalida ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono font-extrabold bg-amber-50 text-amber-900 border border-amber-200">
+                                {salidaQty > 0 ? `-${salidaQty} uds` : 'Salida'}
+                              </span>
+                            ) : (
+                              <span className="text-slate-300 font-mono text-xs">—</span>
+                            )}
                           </td>
 
                           {/* Botón Ver Detalle */}
@@ -1442,7 +1396,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                                 handleSelectMovement(m.parentMovement);
                               }}
                               className="p-1.5 rounded-xl text-slate-400 group-hover:text-blue-700 group-hover:bg-blue-100/70 transition-colors cursor-pointer"
-                              title="Ver detalle completo de la factura"
+                              title="Ver detalle completo del movimiento"
                             >
                               <Eye className="w-4 h-4" />
                             </button>
