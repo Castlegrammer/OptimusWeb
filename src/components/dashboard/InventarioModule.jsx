@@ -1285,9 +1285,9 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
                     <tr>
+                      <th className="py-3.5 px-4">Fecha / Ticket</th>
                       <th className="py-3.5 px-4">Producto / Detalle</th>
                       <th className="py-3.5 px-3">Cliente / Proveedor</th>
-                      <th className="py-3.5 px-4">Fecha / Ticket</th>
                       <th className="py-3.5 px-3">Operación</th>
                       <th className="py-3.5 px-4 text-center">Entrada</th>
                       <th className="py-3.5 px-4 text-center">Salida</th>
@@ -1314,6 +1314,16 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                           onClick={() => handleSelectMovement(m.parentMovement)}
                           className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
                         >
+                          {/* Fecha y Comprobante */}
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span className="font-mono font-extrabold text-blue-600 block">
+                              {m.comprobante}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {m.fecha}
+                            </span>
+                          </td>
+
                           {/* Producto individual */}
                           <td className="py-3.5 px-4 min-w-[220px] max-w-[320px]">
                             <div className="space-y-0.5">
@@ -1345,16 +1355,6 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                               {m.tercero}
                             </span>
                             <span className="text-[10px] text-slate-400">{m.rolTercero}</span>
-                          </td>
-
-                          {/* Fecha y Comprobante */}
-                          <td className="py-3.5 px-4 whitespace-nowrap">
-                            <span className="font-mono font-extrabold text-blue-600 block">
-                              {m.comprobante}
-                            </span>
-                            <span className="font-mono text-[10px] text-slate-400">
-                              {m.fecha}
-                            </span>
                           </td>
 
                           {/* Tipo de Operación */}
