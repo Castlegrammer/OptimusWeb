@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   ShoppingCart, 
   Plus, 
@@ -807,17 +807,75 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
     }
   };
 
-  const filtered = salesList.filter(s => {
-    if (lockedWarehouseUuid) {
-      const principalWh = warehousesList.find((w) => w.es_principal) || warehousesList[0];
-      const saleWh = s.almacen_uuid || (principalWh ? principalWh.uuid : '');
-      if (saleWh !== lockedWarehouseUuid) return false;
+  // Expandir cada factura de venta en una fila independiente por producto
+  const saleRows = useMemo(() => {
+    const rows = [];
+    for (const s of salesList) {
+      if (lockedWarehouseUuid) {
+        const principalWh = warehousesList.find((w) => w.es_principal) || warehousesList[0];
+        const saleWh = s.almacen_uuid || (principalWh ? principalWh.uuid : '');
+        if (saleWh !== lockedWarehouseUuid) continue;
+      }
+
+      const invoiceTotal = Number(s.total ?? s.Total ?? s.total_usd ?? s.monto ?? 0) || 0;
+      const saleKey = s.uuid || s.id;
+      const rawDetalles =
+        Array.isArray(s.detalles) && s.detalles.length > 0
+          ? s.detalles
+          : parseResumenToItems(s.productos_resumen || s.concepto);
+
+      if (rawDetalles.length > 0) {
+        const isMultiItem = rawDetalles.length > 1;
+        rawDetalles.forEach((d, idx) => {
+          const qty = Number(d.cantidad) || 0;
+          const unitPrice = Number(d.precio) || 0;
+          const rawSub = !d.fromResumen
+            ? (Number(d.total) > 0 ? Number(d.total) : (qty > 0 && unitPrice > 0 ? qty * unitPrice : 0))
+            : 0;
+          const subtotalUsd = rawSub > 0 ? rawSub : (!isMultiItem ? invoiceTotal : null);
+
+          rows.push({
+            rowKey: `${saleKey}-item-${idx}`,
+            parent: s,
+            producto: d.producto || 'Producto',
+            cantidad: qty,
+            precio: unitPrice,
+            fromResumen: Boolean(d.fromResumen),
+            isMultiItem,
+            subtotalUsd,
+            invoiceTotal,
+          });
+        });
+      } else {
+        rows.push({
+          rowKey: `${saleKey}-single`,
+          parent: s,
+          producto: s.productos_resumen || s.concepto || 'Venta Mostrador',
+          cantidad: Number(s.total_cantidad) || 0,
+          precio: 0,
+          fromResumen: false,
+          isMultiItem: false,
+          subtotalUsd: invoiceTotal,
+          invoiceTotal,
+        });
+      }
     }
+    return rows;
+  }, [salesList, lockedWarehouseUuid, warehousesList]);
+
+  const filtered = saleRows.filter((row) => {
+    if (!search) return true;
+    const s = row.parent;
     const cli = s.cliente || '';
     const idStr = String(s.id || s.uuid || '');
-    const resumen = s.productos_resumen || '';
+    const fecha = String(s.fecha || '');
     const term = search.toLowerCase();
-    return cli.toLowerCase().includes(term) || idStr.toLowerCase().includes(term) || resumen.toLowerCase().includes(term);
+    return (
+      cli.toLowerCase().includes(term) ||
+      idStr.toLowerCase().includes(term) ||
+      String(row.producto || '').toLowerCase().includes(term) ||
+      fecha.toLowerCase().includes(term)
+    );
   });
 
   return (
@@ -905,32 +963,32 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                   <th className="py-3.5 px-5">Ticket / Ref</th>
                   <th className="py-3.5 px-4">Fecha</th>
                   <th className="py-3.5 px-4">Cliente</th>
-                  <th className="py-3.5 px-4">Productos Vendidos (Detalle)</th>
+                  <th className="py-3.5 px-4">Producto Vendido</th>
                   <th className="py-3.5 px-4">Monto USD ($)</th>
-                  <th className="py-3.5 px-4">Total Bolívares (BCV)</th>
+                  <th className="py-3.5 px-4">Monto Bolívares (BCV)</th>
                   <th className="py-3.5 px-5 text-right">Comprobante</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((s) => {
-                  const total = Number(s.total ?? s.Total ?? s.total_usd ?? s.monto ?? 0);
-                  const totalBsVal = Number(s.total_bs ?? s.TotalBs ?? (total * bcvRate)) || (total * bcvRate);
-                  const totalBsFormatted = totalBsVal.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                {filtered.map((row) => {
+                  const s = row.parent;
+                  const displayUsd = row.subtotalUsd;
+                  const totalBsVal = displayUsd !== null
+                    ? (!row.isMultiItem && (s.total_bs || s.TotalBs) ? (Number(s.total_bs ?? s.TotalBs) || (displayUsd * bcvRate)) : (displayUsd * bcvRate))
+                    : null;
+                  const totalBsFormatted = totalBsVal !== null
+                    ? totalBsVal.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    : null;
                   const methodMap = getPaymentMethodMap(userKey);
                   const resolvedMethod = resolveVentaPaymentMethod(s, methodMap);
                   const methodMeta = getPaymentMethodMeta(resolvedMethod);
-                  
-                  const resumen = s.productos_resumen || (Array.isArray(s.detalles) && s.detalles.length > 0 ? s.detalles.map(d => `${d.cantidad}x ${d.producto}`).join(', ') : (s.concepto || 'Venta Mostrador'));
-                  const cantTotal = Array.isArray(s.detalles) && s.detalles.length > 0
-                    ? s.detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0)
-                    : (Number(s.total_cantidad) || 0);
 
                   return (
                     <tr
-                      key={s.uuid || s.id}
+                      key={row.rowKey}
                       onClick={() => handleViewSale(s)}
                       className="hover:bg-blue-50/40 transition-colors cursor-pointer"
-                      title="Toca para ver el detalle de productos vendidos"
+                      title="Toca para ver el detalle completo del ticket"
                     >
                       <td className="py-3.5 px-5 font-mono font-bold text-blue-600 whitespace-nowrap">
                         #{s.id ? String(s.id).padStart(4, '0') : (s.uuid ? s.uuid.substring(0, 8) : 'VENTA')}
@@ -948,22 +1006,35 @@ export default function VentasModule({ bcvRate = 884.75, onOpenCalculator }) {
                       </td>
                       <td className="py-3.5 px-4 min-w-[200px]">
                         <div className="flex flex-col gap-0.5">
-                          <span className="font-semibold text-slate-900 text-xs line-clamp-2" title={resumen}>
-                            {resumen}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {row.cantidad > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-md font-mono text-[10px] font-extrabold bg-amber-100 text-amber-900 shrink-0">
+                                {row.cantidad}x
+                              </span>
+                            )}
+                            <span className="font-semibold text-slate-900 text-xs truncate max-w-[240px]" title={row.producto}>
+                              {row.producto}
+                            </span>
+                          </div>
                           <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-slate-500">
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                            {cantTotal > 0
-                              ? `${cantTotal} ${cantTotal === 1 ? 'unidad vendida' : 'unidades vendidas'}`
-                              : 'Sin desglose sincronizado'}
+                            {!row.fromResumen && row.precio > 0
+                              ? `$${row.precio.toFixed(2)} c/u`
+                              : row.cantidad > 0
+                                ? `${row.cantidad} ${row.cantidad === 1 ? 'unidad vendida' : 'unidades vendidas'}`
+                                : 'Sin desglose sincronizado'}
                           </span>
                         </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm whitespace-nowrap">
-                        ${total.toFixed(2)}
+                        {displayUsd !== null ? (
+                          `$${displayUsd.toFixed(2)}`
+                        ) : (
+                          <span className="text-xs text-slate-500 font-semibold">Fact. ${row.invoiceTotal.toFixed(2)}</span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 font-mono font-bold text-emerald-800 whitespace-nowrap">
-                        Bs. {totalBsFormatted}
+                        {totalBsFormatted !== null ? `Bs. ${totalBsFormatted}` : '—'}
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <button

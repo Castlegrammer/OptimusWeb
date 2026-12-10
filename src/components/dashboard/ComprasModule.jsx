@@ -7,6 +7,7 @@ import {
   saveDetailsToCache,
   lookupDetailsFromCache,
   buildRecordFingerprint,
+  parseResumenToLineItems,
 } from '../../utils/detailsCache';
 import {
   getProductKey,
@@ -665,23 +666,75 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
     }
   };
 
-  const filtered = purchases.filter(p => {
-    if (lockedWarehouseUuid) {
-      const principalWh = warehousesList.find((w) => w.es_principal) || warehousesList[0];
-      const purchaseWh = p.almacen_uuid || (principalWh ? principalWh.uuid : '');
-      if (purchaseWh !== lockedWarehouseUuid) return false;
+  // Expandir cada factura de compra en una fila independiente por producto
+  const purchaseRows = useMemo(() => {
+    const rows = [];
+    for (const p of purchases) {
+      if (lockedWarehouseUuid) {
+        const principalWh = warehousesList.find((w) => w.es_principal) || warehousesList[0];
+        const purchaseWh = p.almacen_uuid || (principalWh ? principalWh.uuid : '');
+        if (purchaseWh !== lockedWarehouseUuid) continue;
+      }
+
+      const invoiceTotal = Number(p.total ?? p.Total ?? p.monto ?? p.Monto ?? 0) || 0;
+      const itemUuid = p.id || p.uuid;
+      const rawDetalles =
+        Array.isArray(p.detalles) && p.detalles.length > 0
+          ? p.detalles
+          : parseResumenToLineItems(p.productos_resumen || p.concepto);
+
+      if (rawDetalles.length > 0) {
+        const isMultiItem = rawDetalles.length > 1;
+        rawDetalles.forEach((d, idx) => {
+          const qty = Number(d.cantidad) || 0;
+          const unitCost = Number(d.precio) || 0;
+          const rawSub = !d.fromResumen
+            ? (Number(d.total) > 0 ? Number(d.total) : (qty > 0 && unitCost > 0 ? qty * unitCost : 0))
+            : 0;
+          const subtotalUsd = rawSub > 0 ? rawSub : (!isMultiItem ? invoiceTotal : null);
+
+          rows.push({
+            rowKey: `${itemUuid}-item-${idx}`,
+            parent: p,
+            producto: d.producto || 'Producto',
+            cantidad: qty,
+            precio: unitCost,
+            fromResumen: Boolean(d.fromResumen),
+            isMultiItem,
+            subtotalUsd,
+            invoiceTotal,
+          });
+        });
+      } else {
+        rows.push({
+          rowKey: `${itemUuid}-single`,
+          parent: p,
+          producto: p.productos_resumen || '',
+          cantidad: Number(p.total_cantidad) || 0,
+          precio: 0,
+          fromResumen: false,
+          isMultiItem: false,
+          subtotalUsd: invoiceTotal,
+          invoiceTotal,
+        });
+      }
     }
+    return rows;
+  }, [purchases, lockedWarehouseUuid, warehousesList]);
+
+  const filtered = purchaseRows.filter((row) => {
+    if (!search) return true;
+    const p = row.parent;
     const prov = p.proveedor || '';
     const id = String(p.id || p.uuid || '');
-    const resumen = p.productos_resumen || '';
-    const detNames = Array.isArray(p.detalles) ? p.detalles.map(d => d.producto || '').join(' ') : '';
+    const fecha = String(p.fecha || '');
     const whName = resolveWarehouseName(p.almacen_uuid, p.almacen_nombre);
     const term = search.toLowerCase();
     return (
       prov.toLowerCase().includes(term) ||
       id.toLowerCase().includes(term) ||
-      resumen.toLowerCase().includes(term) ||
-      detNames.toLowerCase().includes(term) ||
+      String(row.producto || '').toLowerCase().includes(term) ||
+      fecha.toLowerCase().includes(term) ||
       whName.toLowerCase().includes(term)
     );
   });
@@ -781,26 +834,26 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                   <th className="py-3.5 px-5">Ref / ID</th>
                   <th className="py-3.5 px-4">Fecha</th>
                   <th className="py-3.5 px-4">Proveedor</th>
-                  <th className="py-3.5 px-4">Productos Comprados</th>
-                  <th className="py-3.5 px-4">Total USD</th>
-                  <th className="py-3.5 px-4">Total en Bs (BCV)</th>
+                  <th className="py-3.5 px-4">Producto Comprado</th>
+                  <th className="py-3.5 px-4">Monto USD</th>
+                  <th className="py-3.5 px-4">Monto en Bs (BCV)</th>
                   <th className="py-3.5 px-5 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((item) => {
-                  const total = Number(item.total ?? item.Total ?? item.monto ?? item.Monto ?? 0) || 0;
-                  const totalBs = (total * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                {filtered.map((row) => {
+                  const item = row.parent;
+                  const displayUsd = row.subtotalUsd;
+                  const totalBs = displayUsd !== null
+                    ? (displayUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    : null;
                   const itemUuid = item.id || item.uuid;
                   const provName = item.proveedor || 'Proveedor Directo';
                   const whName = resolveWarehouseName(item.almacen_uuid, item.almacen_nombre);
-                  const detalles = Array.isArray(item.detalles) ? item.detalles : [];
-                  const cantTotal = item.total_cantidad || detalles.reduce((acc, d) => acc + (Number(d.cantidad) || 0), 0);
-                  const resumen = item.productos_resumen || (detalles.length > 0 ? detalles.map((d) => `${d.cantidad}x ${d.producto}`).join(', ') : '');
 
                   return (
                     <tr
-                      key={itemUuid}
+                      key={row.rowKey}
                       onClick={() => handleViewPurchase(item)}
                       className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
                       title="Toca para ver el detalle completo de esta compra"
@@ -819,23 +872,39 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                         )}
                       </td>
                       <td className="py-3.5 px-4 min-w-[200px]">
-                        {resumen ? (
+                        {row.producto ? (
                           <div className="flex flex-col gap-0.5">
-                            <span className="font-semibold text-slate-900 text-xs line-clamp-2" title={resumen}>
-                              {resumen}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {row.cantidad > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-md font-mono text-[10px] font-extrabold bg-emerald-100 text-emerald-900 shrink-0">
+                                  {row.cantidad}x
+                                </span>
+                              )}
+                              <span className="font-semibold text-slate-900 text-xs truncate max-w-[240px]" title={row.producto}>
+                                {row.producto}
+                              </span>
+                            </div>
                             <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-slate-500">
                               <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                              {detalles.length > 0 ? `${detalles.length} ${detalles.length === 1 ? 'producto' : 'productos'} • ` : ''}
-                              {cantTotal} {cantTotal === 1 ? 'unidad' : 'unidades'}
+                              {!row.fromResumen && row.precio > 0
+                                ? `$${row.precio.toFixed(2)} c/u`
+                                : `${row.cantidad} ${row.cantidad === 1 ? 'unidad' : 'unidades'}`}
                             </span>
                           </div>
                         ) : (
                           <span className="text-[11px] text-slate-400 italic">Toca para ver detalle</span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm whitespace-nowrap">${total.toFixed(2)}</td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-800 whitespace-nowrap">Bs. {totalBs}</td>
+                      <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm whitespace-nowrap">
+                        {displayUsd !== null ? (
+                          `$${displayUsd.toFixed(2)}`
+                        ) : (
+                          <span className="text-xs text-slate-500 font-semibold">Fact. ${row.invoiceTotal.toFixed(2)}</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-800 whitespace-nowrap">
+                        {totalBs !== null ? `Bs. ${totalBs}` : '—'}
+                      </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5 justify-end">
                           <button
@@ -845,7 +914,7 @@ export default function ComprasModule({ bcvRate = 884.75 }) {
                               handleViewPurchase(item);
                             }}
                             className="px-2.5 py-1 text-slate-600 hover:text-blue-700 bg-slate-100 hover:bg-blue-50 border border-slate-200 rounded-xl transition-all font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            title="Ver productos comprados"
+                            title="Ver factura completa"
                           >
                             <Eye className="w-3.5 h-3.5 text-blue-600" />
                             <span>Ver Detalle</span>
