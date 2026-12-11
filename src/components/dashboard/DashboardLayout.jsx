@@ -4,8 +4,6 @@ import OverviewModule from './OverviewModule';
 import VentasModule from './VentasModule';
 import ComprasModule from './ComprasModule';
 import GastosModule from './GastosModule';
-import ProductosModule from './ProductosModule';
-import CategoriasModule from './CategoriasModule';
 import InventarioModule from './InventarioModule';
 import AlmacenesModule from './AlmacenesModule';
 import ConfiguracionModule from './ConfiguracionModule';
@@ -23,8 +21,6 @@ const VALID_MODULES = new Set([
   'ventas',
   'compras',
   'gastos',
-  'productos',
-  'categorias',
   'inventario',
   'almacenes',
   'configuracion',
@@ -33,9 +29,15 @@ const VALID_MODULES = new Set([
   'proveedores',
 ]);
 
+function normalizeModuleSlug(slug) {
+  if (slug === 'productos' || slug === 'categorias') return 'almacenes';
+  return slug;
+}
+
 function getModuleFromHash() {
   if (typeof window === 'undefined') return 'inicio';
-  const slug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+  const rawSlug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+  const slug = normalizeModuleSlug(rawSlug);
   if (VALID_MODULES.has(slug)) return slug;
   return 'inicio';
 }
@@ -54,10 +56,15 @@ export default function DashboardLayout({
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
+  const [almacenesResetKey, setAlmacenesResetKey] = useState(0);
 
   const setCurrentModule = (nextModule) => {
-    const requested = VALID_MODULES.has(nextModule) ? nextModule : permissions.defaultModule;
+    const normalized = normalizeModuleSlug(nextModule);
+    const requested = VALID_MODULES.has(normalized) ? normalized : permissions.defaultModule;
     const target = permissions.allowedModules.has(requested) ? requested : permissions.defaultModule;
+    if (target === 'almacenes' && currentModule === 'almacenes') {
+      setAlmacenesResetKey((k) => k + 1);
+    }
     setCurrentModuleState(target);
     const nextHash = `#/${target}`;
     if (window.location.hash !== nextHash) {
@@ -73,7 +80,8 @@ export default function DashboardLayout({
 
   useEffect(() => {
     const handleHashChange = () => {
-      const slug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+      const rawSlug = window.location.hash.replace(/^#\/?|\/+$/g, '').toLowerCase();
+      const slug = normalizeModuleSlug(rawSlug);
       if (VALID_MODULES.has(slug) && permissions.allowedModules.has(slug)) {
         setCurrentModuleState(slug);
       } else {
@@ -250,10 +258,8 @@ export default function DashboardLayout({
           {currentModule === 'ventas' && <VentasModule bcvRate={bcvRate} onOpenCalculator={() => setShowCalculator(true)} />}
           {currentModule === 'compras' && <ComprasModule bcvRate={bcvRate} />}
           {currentModule === 'gastos' && permissions.isAdmin && <GastosModule bcvRate={bcvRate} />}
-          {currentModule === 'productos' && <ProductosModule bcvRate={bcvRate} />}
-          {currentModule === 'categorias' && <CategoriasModule />}
           {currentModule === 'inventario' && <InventarioModule bcvRate={bcvRate} />}
-          {currentModule === 'almacenes' && <AlmacenesModule bcvRate={bcvRate} />}
+          {currentModule === 'almacenes' && <AlmacenesModule bcvRate={bcvRate} resetSignal={almacenesResetKey} />}
           {currentModule === 'configuracion' && <ConfiguracionModule bcvRate={bcvRate} />}
           {currentModule === 'reportes' && <ReportesModule bcvRate={bcvRate} />}
           {currentModule === 'clientes' && <ClientesModule bcvRate={bcvRate} usdtRate={rates.usdt} />}

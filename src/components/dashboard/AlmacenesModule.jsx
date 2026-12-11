@@ -26,10 +26,14 @@ import {
   Truck,
   Star,
   ClipboardCheck,
+  FolderTree,
+  ChevronRight,
 } from 'lucide-react';
 import api from '../../services/api';
 import ConfirmModal from '../common/ConfirmModal';
 import AlmacenAjustesPanel from './AlmacenAjustesPanel';
+import CategoriasModule from './CategoriasModule';
+import ProductosModule from './ProductosModule';
 import {
   WAREHOUSE_TYPES,
   getWarehouseTypeMeta,
@@ -46,11 +50,13 @@ import {
   cancelTransferInStockMap,
 } from '../../utils/warehouses';
 
-export default function AlmacenesModule({ bcvRate = 884.75 }) {
+export default function AlmacenesModule({ bcvRate = 884.75, resetSignal = 0 }) {
   const currentUser = api.auth.getUser();
   const userKey = getCurrentUserKey(currentUser);
 
   const [activeTab, setActiveTab] = useState('locales'); // 'locales' | 'stock' | 'traslados'
+  const [selectedWarehouse, setSelectedWarehouse] = useState(null); // Almacén abierto -> muestra categorías
+  const [selectedCategory, setSelectedCategory] = useState(null); // Categoría abierta -> muestra productos
   const [warehouses, setWarehouses] = useState([]);
   const [products, setProducts] = useState([]);
   const [transfers, setTransfers] = useState([]);
@@ -134,6 +140,32 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
     } finally {
       setLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (resetSignal > 0) {
+      setSelectedWarehouse(null);
+      setSelectedCategory(null);
+    }
+  }, [resetSignal]);
+
+  const handleProductChangedFromDrilldown = (info) => {
+    if (info?.action === 'create' && info.product && info.warehouseUuid && info.initialStock > 0) {
+      const pKey = getProductKey(info.product);
+      if (pKey) {
+        const currentLocal = getStockMapLocal(userKey);
+        const nextLocal = {
+          ...currentLocal,
+          [pKey]: { [info.warehouseUuid]: info.initialStock },
+        };
+        saveStockMapLocal(nextLocal, userKey);
+        setStockMap((prev) => ({
+          ...prev,
+          [pKey]: { [info.warehouseUuid]: info.initialStock },
+        }));
+      }
+    }
+    loadAllData();
   };
 
   useEffect(() => {
@@ -672,6 +704,41 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
     win.document.close();
   };
 
+  // NIVEL 3: Dentro de un Almacén -> Dentro de una Categoría -> Productos
+  if (selectedWarehouse && selectedCategory) {
+    return (
+      <ProductosModule
+        bcvRate={bcvRate}
+        warehouse={selectedWarehouse}
+        initialCategory={selectedCategory}
+        stockMap={stockMap}
+        onBackToWarehouses={() => {
+          setSelectedWarehouse(null);
+          setSelectedCategory(null);
+        }}
+        onBackToCategories={() => setSelectedCategory(null)}
+        onProductChanged={handleProductChangedFromDrilldown}
+      />
+    );
+  }
+
+  // NIVEL 2: Dentro de un Almacén -> Categorías
+  if (selectedWarehouse) {
+    return (
+      <CategoriasModule
+        warehouse={selectedWarehouse}
+        products={products}
+        stockMap={stockMap}
+        onSelectCategory={(cat) => setSelectedCategory(cat)}
+        onBack={() => {
+          setSelectedWarehouse(null);
+          setSelectedCategory(null);
+        }}
+        onDataChanged={loadAllData}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -888,7 +955,11 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                 return (
                   <div
                     key={wh.uuid}
-                    className="bg-white/95 rounded-3xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-4"
+                    onClick={() => {
+                      setSelectedWarehouse(wh);
+                      setSelectedCategory(null);
+                    }}
+                    className="group bg-white/95 rounded-3xl border border-slate-200/80 hover:border-blue-300 p-5 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between gap-4 cursor-pointer"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
@@ -902,7 +973,7 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                           </div>
                           <div>
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <h3 className="text-sm font-extrabold text-slate-900">{wh.nombre}</h3>
+                              <h3 className="text-sm font-extrabold text-slate-900 group-hover:text-blue-700 transition-colors">{wh.nombre}</h3>
                               {wh.es_principal && (
                                 <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
                                   <Star className="w-2.5 h-2.5 fill-blue-600 text-blue-600" />
@@ -922,7 +993,10 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleOpenWarehouseModal(wh)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenWarehouseModal(wh);
+                            }}
                             className="p-1.5 rounded-xl text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
                             title="Editar almacén"
                           >
@@ -931,7 +1005,10 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                           {!wh.es_principal && (
                             <button
                               type="button"
-                              onClick={() => handleRequestDeleteWarehouse(wh)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRequestDeleteWarehouse(wh);
+                              }}
                               className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                               title="Eliminar almacén"
                             >
@@ -978,12 +1055,21 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                           </div>
                         </div>
                       </div>
+
+                      <div className="mt-3 flex items-center justify-between text-[11px] font-bold text-blue-700 px-1">
+                        <span className="inline-flex items-center gap-1.5">
+                          <FolderTree className="w-3.5 h-3.5" />
+                          <span>Ver categorías y productos</span>
+                        </span>
+                        <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setSelectedWarehouseFilter(wh.uuid);
                           setActiveTab('stock');
                         }}
@@ -993,7 +1079,10 @@ export default function AlmacenesModule({ bcvRate = 884.75 }) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleOpenTransferModal(wh.uuid)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenTransferModal(wh.uuid);
+                        }}
                         className="flex-1 py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <ArrowLeftRight className="w-3.5 h-3.5" />

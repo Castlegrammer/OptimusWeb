@@ -74,7 +74,7 @@ export default function OverviewModule({ onNavigate, bcvRate = 884.75 }) {
       border: 'border-blue-200/90',
       iconBg: 'bg-blue-600 text-white shadow-blue-500/20',
       badgeColor: 'text-blue-800 bg-blue-100/90 border-blue-300/60',
-      action: () => onNavigate('productos'),
+      action: () => onNavigate('almacenes'),
     },
     {
       title: 'Clientes en Cartera',

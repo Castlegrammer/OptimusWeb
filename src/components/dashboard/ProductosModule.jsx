@@ -1,17 +1,50 @@
 import React, { useState, useEffect } from 'react';
-import { Package, Plus, Search, QrCode, X, Trash2, Edit2, RefreshCw, Loader2, Camera, AlertCircle, CheckCircle2, Barcode, Tag } from 'lucide-react';
+import {
+  Package,
+  Plus,
+  Search,
+  QrCode,
+  X,
+  Trash2,
+  Edit2,
+  RefreshCw,
+  Loader2,
+  Camera,
+  AlertCircle,
+  CheckCircle2,
+  Barcode,
+  Tag,
+  ArrowLeft,
+  ChevronRight,
+  Warehouse,
+  FolderTree,
+} from 'lucide-react';
 import api from '../../services/api';
 import BarcodeScannerModal from '../common/BarcodeScannerModal';
 import ConfirmModal from '../common/ConfirmModal';
 import ProductQrModal, { generateAutoProductCode } from './ProductQrModal';
+import { getProductStockInWarehouse } from '../../utils/warehouses';
 
-export default function ProductosModule({ bcvRate = 884.75 }) {
+export default function ProductosModule({
+  bcvRate = 884.75,
+  warehouse = null,
+  initialCategory = null,
+  stockMap = null,
+  onBackToWarehouses = null,
+  onBackToCategories = null,
+  onProductChanged = null,
+}) {
+  const lockedCategoryName =
+    initialCategory && !initialCategory.isAll
+      ? (typeof initialCategory === 'string' ? initialCategory : initialCategory.nombre)
+      : null;
+
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('Todas');
+  const [selectedCategory, setSelectedCategory] = useState(lockedCategoryName || 'Todas');
   
   // Modales
   const [showAddModal, setShowAddModal] = useState(false);
@@ -83,6 +116,10 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
   };
 
   useEffect(() => {
+    setSelectedCategory(lockedCategoryName || 'Todas');
+  }, [lockedCategoryName]);
+
+  useEffect(() => {
     fetchProducts();
     fetchCategories();
     fetchSuppliers();
@@ -114,7 +151,11 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
     setModalError('');
     fetchCategories();
     fetchSuppliers();
-    if (categories.length > 0 && !newCategory) {
+    if (lockedCategoryName) {
+      setNewCategory(lockedCategoryName);
+    } else if (selectedCategory && selectedCategory !== 'Todas') {
+      setNewCategory(selectedCategory);
+    } else if (categories.length > 0 && !newCategory) {
       setNewCategory(categories[0].nombre);
     } else if (categories.length === 0) {
       setNewCategory('');
@@ -141,6 +182,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       const resolvedSku = newSku.trim() || generateAutoProductCode();
       const skuText = `SKU: ${resolvedSku}`;
 
+      const initialStockVal = parseFloat(newStock) || 0;
       const createPayload = {
         nombre: trimmedName,
         descripcion: skuText,
@@ -150,9 +192,10 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
         proveedor_uuid: matchedSupObj?.uuid || null,
         costo: parseFloat(newCost) || 0,
         precio: parseFloat(newPrice) || 0,
-        cantidad: parseFloat(newStock) || 0,
+        cantidad: initialStockVal,
         unidad: 'Unidad',
-        exento_iva: newExentoIva ? 1 : 0
+        exento_iva: newExentoIva ? 1 : 0,
+        ...(warehouse?.uuid ? { almacen_uuid: warehouse.uuid } : {}),
       };
 
       const createdRes = await api.productos.create(createPayload);
@@ -171,7 +214,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       setShowAddModal(false);
       setNewName('');
       setNewSku('');
-      setNewCategory(categories.length > 0 ? categories[0].nombre : 'General');
+      setNewCategory(lockedCategoryName || (categories.length > 0 ? categories[0].nombre : 'General'));
       setNewSupplier('');
       setNewCost('');
       setNewPrice('');
@@ -179,6 +222,14 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       setNewExentoIva(false);
       showNotification(`Producto "${prodName}" registrado y QR generado.`);
       setQrModalState({ product: savedProduct, isNew: true });
+      if (onProductChanged) {
+        onProductChanged({
+          action: 'create',
+          product: savedProduct,
+          warehouseUuid: warehouse?.uuid || null,
+          initialStock: initialStockVal,
+        });
+      }
       window.dispatchEvent(new Event('optimus:inventory_updated'));
       window.dispatchEvent(new Event('optimus:data_updated'));
       await fetchProducts();
@@ -253,6 +304,8 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
       setEditingProduct(null);
       showNotification(`Producto "${editName.trim()}" actualizado correctamente.`);
+      if (onProductChanged) onProductChanged({ action: 'update' });
+      window.dispatchEvent(new Event('optimus:inventory_updated'));
       await fetchProducts();
     } catch (err) {
       setModalError(err.message || 'Error al actualizar el producto.');
@@ -277,6 +330,8 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
       setProducts(products.filter(p => (p.id || p.uuid) !== uuid && p.uuid !== uuid));
       setDeleteTarget(null);
       showNotification(`Producto "${name}" eliminado correctamente.`);
+      if (onProductChanged) onProductChanged({ action: 'delete' });
+      window.dispatchEvent(new Event('optimus:inventory_updated'));
     } catch (err) {
       setDeleteTarget(null);
       showNotification(err.message || 'Error al eliminar producto.', 'error');
@@ -298,16 +353,49 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
 
   return (
     <div className="space-y-6">
+      {/* Breadcrumb cuando está embebido dentro de un almacén y categoría */}
+      {warehouse && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={onBackToWarehouses}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold transition-colors cursor-pointer shadow-2xs"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Almacenes</span>
+          </button>
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+          <button
+            type="button"
+            onClick={onBackToCategories}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold transition-colors cursor-pointer shadow-2xs"
+          >
+            <Warehouse className="w-3.5 h-3.5 text-blue-600" />
+            <span>{warehouse.nombre}</span>
+          </button>
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200 font-extrabold">
+            <FolderTree className="w-3.5 h-3.5" />
+            <span>{selectedCategory !== 'Todas' ? selectedCategory : 'Todos los productos'}</span>
+          </span>
+        </div>
+      )}
       
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white/95 backdrop-blur-xs p-5 sm:p-6 rounded-3xl border border-slate-200/80 shadow-xs">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-extrabold text-slate-900">Catálogo de Productos & Precios</h2>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base font-extrabold text-slate-900">
+              {warehouse
+                ? (selectedCategory !== 'Todas' ? `${selectedCategory} — Productos` : `Productos — ${warehouse.nombre}`)
+                : 'Catálogo de Productos & Precios'}
+            </h2>
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Administra los artículos y precios de tu negocio. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)
+            {warehouse
+              ? <>Gestiona y carga productos en <strong>{warehouse.nombre}</strong>. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)</>
+              : <>Administra los artículos y precios de tu negocio. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)</>}
           </p>
         </div>
 
@@ -399,7 +487,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                   <th className="py-3.5 px-4">Costo USD</th>
                   <th className="py-3.5 px-4">PVP USD ($)</th>
                   <th className="py-3.5 px-4">PVP en Bs (BCV)</th>
-                  <th className="py-3.5 px-4">Stock</th>
+                  <th className="py-3.5 px-4">{warehouse && stockMap ? `Stock (${warehouse.nombre})` : 'Stock'}</th>
                   <th className="py-3.5 px-5 text-right">Acciones</th>
                 </tr>
               </thead>
@@ -407,7 +495,12 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 {products.map((item) => {
                   const price = Number(item.precio) || 0;
                   const cost = Number(item.costo) || 0;
-                  const stock = Number(item.cantidad) || 0;
+                  const globalStock = Number(item.cantidad) || 0;
+                  const warehouseStock =
+                    warehouse && stockMap
+                      ? getProductStockInWarehouse(stockMap, item, warehouse.uuid)
+                      : globalStock;
+                  const stock = warehouse && stockMap ? warehouseStock : globalStock;
                   const priceBs = (price * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                   const isLow = stock <= 5;
                   const itemUuid = item.id || item.uuid;
@@ -445,6 +538,11 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                         }`}>
                           {stock} uds
                         </span>
+                        {warehouse && stockMap && globalStock !== warehouseStock && (
+                          <span className="block text-[10px] font-mono text-slate-400 mt-0.5">
+                            Global: {globalStock} uds
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-5 text-right">
                         <div className="flex items-center justify-end gap-1">
@@ -601,7 +699,7 @@ export default function ProductosModule({ bcvRate = 884.75 }) {
                 </select>
                 {categories.length === 0 && (
                   <p className="text-[10px] text-amber-600 mt-1 font-medium">
-                    Tip: Ve al módulo de Categorías para crear tus propias categorías.
+                    Tip: Crea tus categorías directamente al ingresar a un almacén.
                   </p>
                 )}
               </div>
