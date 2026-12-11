@@ -49,6 +49,8 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   
   // Estados para Existencias
   const [products, setProducts] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [selectedCategory, setSelectedCategory] = useState('Todas');
   const [loading, setLoading] = useState(true);
   const [updatingId, setUpdatingId] = useState(null);
   const [search, setSearch] = useState('');
@@ -72,8 +74,12 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
   const fetchStock = async () => {
     setLoading(true);
     try {
-      const data = await api.productos.getAll();
+      const [data, cats] = await Promise.all([
+        api.productos.getAll(),
+        api.categorias.getAll().catch(() => []),
+      ]);
       setProducts(Array.isArray(data) ? data : []);
+      if (Array.isArray(cats)) setCategories(cats);
     } catch (err) {
       console.error('Error al cargar inventario de MySQL:', err);
     } finally {
@@ -684,11 +690,32 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
     }
   };
 
-  const filteredProducts = products.filter(s => {
+  const categoryOptions = useMemo(() => {
+    const names = new Map();
+    for (const c of categories) {
+      const label = String(c?.nombre || '').trim();
+      if (label) names.set(label.toLowerCase(), label);
+    }
+    for (const p of products) {
+      const label = String(p?.categoria || '').trim();
+      if (label && !names.has(label.toLowerCase())) {
+        names.set(label.toLowerCase(), label);
+      }
+    }
+    return Array.from(names.values()).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [categories, products]);
+
+  const filteredProducts = products.filter((s) => {
     const name = s.nombre || '';
     const desc = s.descripcion || '';
     const cat = s.categoria || '';
-    const term = search.toLowerCase();
+    if (selectedCategory !== 'Todas') {
+      if (cat.trim().toLowerCase() !== selectedCategory.trim().toLowerCase()) {
+        return false;
+      }
+    }
+    const term = search.trim().toLowerCase();
+    if (!term) return true;
     return name.toLowerCase().includes(term) || desc.toLowerCase().includes(term) || cat.toLowerCase().includes(term);
   });
 
@@ -909,16 +936,33 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
       {/* VISTA 1: EXISTENCIAS DE PRODUCTOS */}
       {activeTab === 'stock' && (
         <div className="space-y-4">
-          {/* Search Input */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar producto en stock por nombre o categoría..."
-              className="w-full bg-white border border-slate-300/80 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs"
-            />
+          {/* Search Input & Category Filter */}
+          <div className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="relative flex-1 w-full">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar producto en stock por nombre, código o categoría..."
+                className="w-full bg-white border border-slate-300/80 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs"
+              />
+            </div>
+
+            <div className="w-full sm:w-auto">
+              <select
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="bg-white border border-slate-300/80 rounded-2xl px-3.5 py-2.5 text-xs text-slate-800 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs w-full sm:w-56 cursor-pointer"
+              >
+                <option value="Todas">Todas las categorías</option>
+                {categoryOptions.map((catName) => (
+                  <option key={catName} value={catName}>
+                    {catName}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Stock Table */}
@@ -942,6 +986,7 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                       <th className="py-3.5 px-5">Producto</th>
                       <th className="py-3.5 px-4">Categoría</th>
                       <th className="py-3.5 px-4">Stock Actual</th>
+                      <th className="py-3.5 px-4">Costo USD</th>
                       <th className="py-3.5 px-4">Precio Venta</th>
                       <th className="py-3.5 px-4">Estado</th>
                       <th className="py-3.5 px-5 text-right">Ajuste / Reposición Rápida</th>
@@ -980,6 +1025,16 @@ export default function InventarioModule({ bcvRate = 884.75 }) {
                             }`}>
                               {stock} uds
                             </span>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-semibold text-slate-600">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQuickEdit(p)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+                              title="Clic para editar costo, precio o stock"
+                            >
+                              <span>${Number(p.costo || 0).toFixed(2)}</span>
+                            </button>
                           </td>
                           <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
                             <button
