@@ -394,7 +394,7 @@ export default function ProductosModule({
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
             {warehouse
-              ? <>Gestiona y carga productos en <strong>{warehouse.nombre}</strong>. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)</>
+              ? <>Gestiona y carga productos en <strong>{warehouse.nombre}</strong>.</>
               : <>Administra los artículos y precios de tu negocio. (Tasa Oficial BCV: <strong>Bs. {bcvRate.toFixed(2)}</strong>)</>}
           </p>
         </div>
@@ -484,10 +484,14 @@ export default function ProductosModule({
                 <tr>
                   <th className="py-3.5 px-5">Producto</th>
                   <th className="py-3.5 px-4">Categoría</th>
-                  <th className="py-3.5 px-4">Costo USD</th>
-                  <th className="py-3.5 px-4">PVP USD ($)</th>
-                  <th className="py-3.5 px-4">PVP en Bs (BCV)</th>
-                  <th className="py-3.5 px-4">{warehouse && stockMap ? `Stock (${warehouse.nombre})` : 'Stock'}</th>
+                  {!warehouse && (
+                    <>
+                      <th className="py-3.5 px-4">Costo USD</th>
+                      <th className="py-3.5 px-4">PVP USD ($)</th>
+                      <th className="py-3.5 px-4">PVP en Bs (BCV)</th>
+                      <th className="py-3.5 px-4">Stock</th>
+                    </>
+                  )}
                   <th className="py-3.5 px-5 text-right">Acciones</th>
                 </tr>
               </thead>
@@ -527,23 +531,22 @@ export default function ProductosModule({
                           {item.categoria || 'General'}
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 font-mono text-slate-500">${cost.toFixed(2)}</td>
-                      <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm">${price.toFixed(2)}</td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-800">
-                        Bs. {priceBs}
-                      </td>
-                      <td className="py-3.5 px-4 font-bold">
-                        <span className={`px-2 py-0.5 rounded-lg text-xs font-mono font-bold ${
-                          isLow ? 'bg-amber-100 text-amber-900 border border-amber-300/80' : 'text-slate-800'
-                        }`}>
-                          {stock} uds
-                        </span>
-                        {warehouse && stockMap && globalStock !== warehouseStock && (
-                          <span className="block text-[10px] font-mono text-slate-400 mt-0.5">
-                            Global: {globalStock} uds
-                          </span>
-                        )}
-                      </td>
+                      {!warehouse && (
+                        <>
+                          <td className="py-3.5 px-4 font-mono text-slate-500">${cost.toFixed(2)}</td>
+                          <td className="py-3.5 px-4 font-mono font-extrabold text-slate-950 text-sm">${price.toFixed(2)}</td>
+                          <td className="py-3.5 px-4 font-mono font-bold text-emerald-800">
+                            Bs. {priceBs}
+                          </td>
+                          <td className="py-3.5 px-4 font-bold">
+                            <span className={`px-2 py-0.5 rounded-lg text-xs font-mono font-bold ${
+                              isLow ? 'bg-amber-100 text-amber-900 border border-amber-300/80' : 'text-slate-800'
+                            }`}>
+                              {stock} uds
+                            </span>
+                          </td>
+                        </>
+                      )}
                       <td className="py-3.5 px-5 text-right">
                         <div className="flex items-center justify-end gap-1">
                           <button

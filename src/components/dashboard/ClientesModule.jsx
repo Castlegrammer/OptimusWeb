@@ -45,7 +45,9 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [search, setSearch] = useState('');
+  const [activeTab, setActiveTab] = useState('directorio'); // 'directorio' | 'cuentas_por_cobrar'
+  const [directorySearch, setDirectorySearch] = useState('');
+  const [receivablesSearch, setReceivablesSearch] = useState('');
 
   // Limpiar cualquier cache viejo con clientes demo precargados
   useEffect(() => {
@@ -163,7 +165,8 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
             const totalAbonos = localHistoryList
               .filter(t => t.type === 'abono')
               .reduce((acc, t) => acc + (Number(t.amountUsd) || 0), 0);
-            calculatedDebt = Math.max(0, totalFiados - totalAbonos);
+            const rawCalc = Math.max(0, totalFiados - totalAbonos);
+            calculatedDebt = rawCalc < 0.01 ? 0 : Number(rawCalc.toFixed(2));
           }
 
           return {
@@ -270,7 +273,8 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
       setSaving(false);
     }
 
-    const newDebt = Math.max(0, client.debtUsd - amountInUsd);
+    const rawNewDebt = Math.max(0, client.debtUsd - amountInUsd);
+    const newDebt = rawNewDebt < 0.01 ? 0 : Number(rawNewDebt.toFixed(2));
     const newStatus = newDebt === 0 ? 'Solvente' : 'Al día';
 
     const now = new Date();
@@ -679,14 +683,22 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
     window.open(`https://wa.me/${client.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
   };
 
-  const totalDebtUsd = clients.reduce((sum, c) => sum + c.debtUsd, 0);
-  const totalClientsWithDebt = clients.filter(c => c.debtUsd > 0).length;
+  const totalDebtUsd = clients.reduce((sum, c) => sum + (c.debtUsd > 0.009 ? c.debtUsd : 0), 0);
+  const activeReceivables = clients.filter((c) => c.debtUsd > 0.009);
+  const totalClientsWithDebt = activeReceivables.length;
 
-  const filteredClients = clients.filter(c => 
-    c.name.toLowerCase().includes(search.toLowerCase()) || 
-    (c.nickname && c.nickname.toLowerCase().includes(search.toLowerCase())) ||
-    c.phone.includes(search)
-  );
+  const matchesQuery = (c, query) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(c.name || '').toLowerCase().includes(q) ||
+      String(c.nickname || '').toLowerCase().includes(q) ||
+      String(c.phone || '').toLowerCase().includes(q)
+    );
+  };
+
+  const filteredDirectoryClients = clients.filter((c) => matchesQuery(c, directorySearch));
+  const filteredReceivableClients = activeReceivables.filter((c) => matchesQuery(c, receivablesSearch));
 
   return (
     <div className="space-y-6">
@@ -821,202 +833,384 @@ export default function ClientesModule({ bcvRate = 884.75, usdtRate = 1000.60 })
         </div>
       )}
 
-      {/* Buscador */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar por nombre, apodo (ej. Doña Carmen, Taller) o teléfono..."
-          className="w-full bg-white border border-slate-300/80 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs"
-        />
+      {/* Pestañas: Directorio de Clientes | Cuentas por Cobrar */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab('directorio')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'directorio'
+              ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20'
+              : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Directorio de Clientes</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+            activeTab === 'directorio' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+          }`}>
+            {clients.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('cuentas_por_cobrar')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'cuentas_por_cobrar'
+              ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20'
+              : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          <Wallet className="w-4 h-4" />
+          <span>Cuentas por Cobrar</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+            activeTab === 'cuentas_por_cobrar'
+              ? 'bg-white/20 text-white'
+              : totalClientsWithDebt > 0
+                ? 'bg-amber-100 text-amber-900'
+                : 'bg-emerald-100 text-emerald-800'
+          }`}>
+            {totalClientsWithDebt}
+          </span>
+        </button>
       </div>
 
-      {/* Tabla Principal de Clientes y Libreta */}
-      <div className="bg-white/95 backdrop-blur-xs rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
-              <tr>
-                <th className="py-3.5 px-5">Cliente</th>
-                <th className="py-3.5 px-4">Teléfono WhatsApp</th>
-                <th className="py-3.5 px-4">Saldo Deuda ($ USD)</th>
-                <th className="py-3.5 px-4">Equivalente en Bs (BCV)</th>
-                <th className="py-3.5 px-4">Estado</th>
-                <th className="py-3.5 px-5 text-right">Operaciones de Fiado</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan="6" className="py-12 text-center text-slate-400">
-                    <div className="flex flex-col items-center justify-center gap-2">
-                      <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-                      <span>Cargando clientes...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : filteredClients.length === 0 ? (
-                <tr>
-                  <td colSpan="6" className="py-12 text-center text-slate-500">
-                    <div className="flex flex-col items-center justify-center gap-2">
-                      <Users className="w-8 h-8 text-slate-300" />
-                      <p className="font-bold text-slate-700 text-sm">No hay clientes registrados</p>
-                      <p className="text-slate-400 text-xs">Haz clic en "Nuevo Cliente" para agregar a tu libreta.</p>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                filteredClients.map((client) => {
-                  const hasDebt = client.debtUsd > 0;
-                  const recentCount = (client.history || []).length;
+      {/* PESTAÑA 1: DIRECTORIO DE CLIENTES */}
+      {activeTab === 'directorio' && (
+        <div className="space-y-4">
+          {/* Buscador del Directorio */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={directorySearch}
+              onChange={(e) => setDirectorySearch(e.target.value)}
+              placeholder="Buscar cliente por nombre, apodo (ej. Doña Carmen, Taller) o teléfono..."
+              className="w-full bg-white border border-slate-300/80 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs"
+            />
+          </div>
 
-                  return (
-                    <tr key={client.id} className="hover:bg-slate-50/80 transition-colors">
-                      
-                      {/* Cliente y Apodo */}
-                      <td className="py-3.5 px-5">
-                        <div className="flex items-center gap-2.5">
-                          <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs ${
-                            hasDebt ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'
-                          }`}>
-                            {client.name.substring(0, 2).toUpperCase()}
+          <div className="bg-white/95 backdrop-blur-xs rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
+                  <tr>
+                    <th className="py-3.5 px-5">Cliente</th>
+                    <th className="py-3.5 px-4">Teléfono WhatsApp</th>
+                    <th className="py-3.5 px-4">Límite de Crédito</th>
+                    <th className="py-3.5 px-4">Estado</th>
+                    <th className="py-3.5 px-5 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan="5" className="py-12 text-center text-slate-400">
+                        <div className="flex flex-col items-center justify-center gap-2">
+                          <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+                          <span>Cargando clientes...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : filteredDirectoryClients.length === 0 ? (
+                    <tr>
+                      <td colSpan="5" className="py-12 text-center text-slate-500">
+                        <div className="flex flex-col items-center justify-center gap-2">
+                          <Users className="w-8 h-8 text-slate-300" />
+                          <p className="font-bold text-slate-700 text-sm">
+                            {directorySearch.trim() ? 'No se encontraron clientes' : 'No hay clientes registrados'}
+                          </p>
+                          <p className="text-slate-400 text-xs">
+                            {directorySearch.trim()
+                              ? 'Prueba con otro nombre, apodo o número de teléfono.'
+                              : 'Haz clic en "Nuevo Cliente" para agregar a tu directorio.'}
+                          </p>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredDirectoryClients.map((client) => {
+                      const hasDebt = client.debtUsd > 0.009;
+                      const recentCount = (client.history || []).length;
+
+                      return (
+                        <tr key={client.id} className="hover:bg-slate-50/80 transition-colors">
+                          {/* Cliente y Apodo */}
+                          <td className="py-3.5 px-5">
+                            <div className="flex items-center gap-2.5">
+                              <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
+                                hasDebt ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-900'
+                              }`}>
+                                {client.name.substring(0, 2).toUpperCase()}
+                              </div>
+                              <div>
+                                <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                  <span>{client.name}</span>
+                                  {client.nickname && (
+                                    <span className="text-[10px] text-slate-500 font-normal">
+                                      ({client.nickname})
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  onClick={() => setSelectedClientForPassbook(client)}
+                                  className="text-[10px] text-blue-600 hover:underline font-bold flex items-center gap-1 mt-0.5 cursor-pointer"
+                                >
+                                  <BookOpen className="w-3 h-3" />
+                                  <span>Ver libreta ({recentCount} movs)</span>
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Teléfono */}
+                          <td className="py-3.5 px-4 font-mono text-slate-600">
+                            {client.phone || <span className="text-slate-300 font-sans">Sin teléfono</span>}
+                          </td>
+
+                          {/* Límite de Crédito */}
+                          <td className="py-3.5 px-4 font-mono font-bold text-slate-700">
+                            ${Number(client.creditLimit || 50).toFixed(2)}
+                          </td>
+
+                          {/* Estado */}
+                          <td className="py-3.5 px-4">
+                            {hasDebt ? (
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('cuentas_por_cobrar')}
+                                className="px-2.5 py-1 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                                title="Ver en Cuentas por Cobrar"
+                              >
+                                Pendiente (${client.debtUsd.toFixed(2)})
+                              </button>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">
+                                Solvente
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Acciones del Directorio */}
+                          <td className="py-3.5 px-5 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => setSelectedClientForPassbook(client)}
+                                className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                                title="Abrir libreta del cliente"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                onClick={() => setClientForFiado(client)}
+                                className="px-2.5 py-1 bg-white hover:bg-amber-50 text-amber-950 border border-amber-300 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                                title="Anotar cuenta por cobrar / fiado"
+                              >
+                                <Plus className="w-3 h-3 text-amber-600" />
+                                <span>Fiar</span>
+                              </button>
+
+                              <button
+                                onClick={() => handleStartEditClient(client)}
+                                className="p-1.5 rounded-xl border border-slate-200 hover:bg-blue-50 hover:text-blue-600 text-slate-500 transition-colors cursor-pointer"
+                                title="Editar datos del cliente"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                onClick={() => handleDeleteClient(client)}
+                                className="p-1.5 rounded-xl border border-slate-200 hover:bg-rose-50 hover:text-rose-600 text-slate-400 transition-colors cursor-pointer"
+                                title="Eliminar cliente"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PESTAÑA 2: CUENTAS POR COBRAR (Solo cuentas con saldo pendiente; al saldar desaparece) */}
+      {activeTab === 'cuentas_por_cobrar' && (
+        <div className="space-y-4">
+          {/* Buscador de Cuentas por Cobrar */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={receivablesSearch}
+              onChange={(e) => setReceivablesSearch(e.target.value)}
+              placeholder="Buscar cuenta por cobrar por cliente, apodo o teléfono..."
+              className="w-full bg-white border border-slate-300/80 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 shadow-2xs"
+            />
+          </div>
+
+          <div className="bg-white/95 backdrop-blur-xs rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
+                  <tr>
+                    <th className="py-3.5 px-5">Cliente</th>
+                    <th className="py-3.5 px-4">Teléfono WhatsApp</th>
+                    <th className="py-3.5 px-4">Saldo Deuda ($ USD)</th>
+                    <th className="py-3.5 px-4">Equivalente en Bs (BCV)</th>
+                    <th className="py-3.5 px-4">Estado</th>
+                    <th className="py-3.5 px-5 text-right">Operaciones de Cobro</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan="6" className="py-12 text-center text-slate-400">
+                        <div className="flex flex-col items-center justify-center gap-2">
+                          <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+                          <span>Cargando cuentas por cobrar...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : filteredReceivableClients.length === 0 ? (
+                    <tr>
+                      <td colSpan="6" className="py-12 text-center text-slate-500">
+                        <div className="flex flex-col items-center justify-center gap-2">
+                          <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                            <Check className="w-5 h-5" />
                           </div>
-                          <div>
-                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                              <span>{client.name}</span>
-                              {client.nickname && (
-                                <span className="text-[10px] text-slate-500 font-normal">
-                                  ({client.nickname})
-                                </span>
+                          <p className="font-bold text-slate-700 text-sm">
+                            {receivablesSearch.trim()
+                              ? 'No se encontraron cuentas por cobrar'
+                              : '¡No hay cuentas por cobrar pendientes!'}
+                          </p>
+                          <p className="text-slate-400 text-xs">
+                            {receivablesSearch.trim()
+                              ? 'Intenta con otro término de búsqueda.'
+                              : 'Cuando se salda una cuenta, el registro desaparece automáticamente de esta lista.'}
+                          </p>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredReceivableClients.map((client) => {
+                      const recentCount = (client.history || []).length;
+
+                      return (
+                        <tr key={client.id} className="hover:bg-slate-50/80 transition-colors">
+                          {/* Cliente y Apodo */}
+                          <td className="py-3.5 px-5">
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs bg-amber-100 text-amber-900 shrink-0">
+                                {client.name.substring(0, 2).toUpperCase()}
+                              </div>
+                              <div>
+                                <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                  <span>{client.name}</span>
+                                  {client.nickname && (
+                                    <span className="text-[10px] text-slate-500 font-normal">
+                                      ({client.nickname})
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  onClick={() => setSelectedClientForPassbook(client)}
+                                  className="text-[10px] text-blue-600 hover:underline font-bold flex items-center gap-1 mt-0.5 cursor-pointer"
+                                >
+                                  <BookOpen className="w-3 h-3" />
+                                  <span>Ver libreta ({recentCount} movs)</span>
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Teléfono */}
+                          <td className="py-3.5 px-4 font-mono text-slate-600">
+                            {client.phone || <span className="text-slate-300 font-sans">Sin teléfono</span>}
+                          </td>
+
+                          {/* Deuda USD */}
+                          <td className="py-3.5 px-4 font-mono">
+                            <span className="font-extrabold text-sm text-amber-950">
+                              ${client.debtUsd.toFixed(2)}
+                            </span>
+                            <div className="text-[10px] text-slate-400">
+                              Límite: ${Number(client.creditLimit || 50).toFixed(2)}
+                            </div>
+                          </td>
+
+                          {/* Deuda en Bolívares */}
+                          <td className="py-3.5 px-4 font-mono text-emerald-800 font-semibold">
+                            Bs. {(client.debtUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+
+                          {/* Estado */}
+                          <td className="py-3.5 px-4">
+                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                              client.status === 'Vencido'
+                                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-200'
+                            }`}>
+                              {client.status === 'Solvente' ? 'Pendiente' : client.status}
+                            </span>
+                          </td>
+
+                          {/* Acciones Rápidas de Cobro */}
+                          <td className="py-3.5 px-5 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => setSelectedClientForPassbook(client)}
+                                className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                                title="Abrir libreta del cliente"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                onClick={() => setClientForFiado(client)}
+                                className="px-2.5 py-1 bg-white hover:bg-amber-50 text-amber-950 border border-amber-300 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                                title="Anotar algo más a su cuenta"
+                              >
+                                <Plus className="w-3 h-3 text-amber-600" />
+                                <span>Fiar</span>
+                              </button>
+
+                              <button
+                                onClick={() => setClientForAbono(client)}
+                                className="px-2.5 py-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-[11px] font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                                title="Registrar abono o saldar cuenta"
+                              >
+                                <ArrowDownLeft className="w-3 h-3" />
+                                <span>Abonar</span>
+                              </button>
+
+                              {client.phone && (
+                                <button
+                                  onClick={() => sendWhatsappReminder(client)}
+                                  className="p-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors cursor-pointer"
+                                  title="Enviar recordatorio formal por WhatsApp"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                </button>
                               )}
                             </div>
-                            <button
-                              onClick={() => setSelectedClientForPassbook(client)}
-                              className="text-[10px] text-blue-600 hover:underline font-bold flex items-center gap-1 mt-0.5"
-                            >
-                              <BookOpen className="w-3 h-3" />
-                              <span>Ver libreta ({recentCount} movs)</span>
-                            </button>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Teléfono */}
-                      <td className="py-3.5 px-4 font-mono text-slate-600">
-                        {client.phone}
-                      </td>
-
-                      {/* Deuda USD */}
-                      <td className="py-3.5 px-4 font-mono">
-                        <span className={`font-extrabold text-sm ${hasDebt ? 'text-amber-950' : 'text-slate-400'}`}>
-                          ${client.debtUsd.toFixed(2)}
-                        </span>
-                        <div className="text-[10px] text-slate-400">
-                          Límite: ${client.creditLimit.toFixed(2)}
-                        </div>
-                      </td>
-
-                      {/* Deuda en Bolívares */}
-                      <td className="py-3.5 px-4 font-mono text-emerald-800 font-semibold">
-                        {hasDebt ? (
-                          <span>
-                            Bs. {(client.debtUsd * bcvRate).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">Bs. 0.00</span>
-                        )}
-                      </td>
-
-                      {/* Estado */}
-                      <td className="py-3.5 px-4">
-                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
-                          client.status === 'Solvente' 
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : client.status === 'Vencido'
-                            ? 'bg-rose-50 text-rose-800 border-rose-200'
-                            : 'bg-amber-50 text-amber-900 border-amber-200'
-                        }`}>
-                          {client.status}
-                        </span>
-                      </td>
-
-                      {/* Acciones Rápidas */}
-                      <td className="py-3.5 px-5 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          
-                          {/* Botón Ver Libreta */}
-                          <button
-                            onClick={() => setSelectedClientForPassbook(client)}
-                            className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors"
-                            title="Abrir libreta del cliente"
-                          >
-                            <BookOpen className="w-3.5 h-3.5" />
-                          </button>
-
-                          {/* Botón Anotar Fiado (+) */}
-                          <button
-                            onClick={() => setClientForFiado(client)}
-                            className="px-2.5 py-1 bg-white hover:bg-amber-50 text-amber-950 border border-amber-300 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1 shadow-2xs"
-                            title="Anotar algo a su cuenta"
-                          >
-                            <Plus className="w-3 h-3 text-amber-600" />
-                            <span>Fiar</span>
-                          </button>
-
-                          {/* Botón Registrar Abono (-) */}
-                          {hasDebt && (
-                            <button
-                              onClick={() => setClientForAbono(client)}
-                              className="px-2.5 py-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-[11px] font-bold transition-all flex items-center gap-1 shadow-2xs"
-                              title="Registrar abono de dinero"
-                            >
-                              <ArrowDownLeft className="w-3 h-3" />
-                              <span>Abonar</span>
-                            </button>
-                          )}
-
-                          {/* Botón Recordar por WhatsApp */}
-                          {hasDebt && (
-                            <button
-                              onClick={() => sendWhatsappReminder(client)}
-                              className="p-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors"
-                              title="Enviar recordatorio formal por WhatsApp"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-
-                          {/* Botón Editar Cliente */}
-                          <button
-                            onClick={() => handleStartEditClient(client)}
-                            className="p-1.5 rounded-xl border border-slate-200 hover:bg-blue-50 hover:text-blue-600 text-slate-500 transition-colors"
-                            title="Editar datos del cliente"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-
-                          {/* Botón Eliminar Cliente */}
-                          <button
-                            onClick={() => handleDeleteClient(client)}
-                            className="p-1.5 rounded-xl border border-slate-200 hover:bg-rose-50 hover:text-rose-600 text-slate-400 transition-colors"
-                            title="Eliminar cliente"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-
-                        </div>
-                      </td>
-
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* ========================================================= */}
       {/* MODAL 1: LA LIBRETA DIGITAL DEL CLIENTE (LIMPIA, SIN NEGRO) */}
